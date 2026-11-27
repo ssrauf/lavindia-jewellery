@@ -149,9 +149,15 @@ function renderDrawer() {
 
 // server pricing (authoritative)
 type Priced = { items: { code: string; name: string; variant: string; qty: number; price: number; line_total: number; image: string }[]; subtotal: number; discount: number; shipping: number; total: number; coupon?: { code: string; ok: boolean; message: string }; warnings: string[] };
+// Checkout phone (if valid) lets the server check first-order-only coupons before the order is placed.
+function coPhone(): { phone?: string } {
+  const v = (document.getElementById('f-phone') as HTMLInputElement | null)?.value.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '') ?? '';
+  return /^[6-9]\d{9}$/.test(v) ? { phone: v } : {};
+}
+document.addEventListener('change', (ev) => { if ((ev.target as HTMLElement).id === 'f-phone' && store.get('bj_coupon', '')) renderCheckoutSummary(); });
 async function priceCart(): Promise<Priced | null> {
   const c = getCart(); if (!c.length) return null;
-  const r = await fetch('/api/cart/price', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: c.map((i) => ({ code: i.code, qty: i.qty, variant: i.variant })), coupon: store.get('bj_coupon', '') }) });
+  const r = await fetch('/api/cart/price', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: c.map((i) => ({ code: i.code, qty: i.qty, variant: i.variant })), coupon: store.get('bj_coupon', ''), ...coPhone() }) });
   if (!r.ok) return null;
   return r.json();
 }

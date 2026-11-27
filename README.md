@@ -39,14 +39,21 @@ Generate an admin password hash: `node scripts/hash-password.mjs 'your-new-passw
 
 ## Deployment (Cloudflare Pages, free)
 
-**Recommended: automatic deploys from GitHub (Cloudflare Git integration)**
-1. Cloudflare dashboard → **Workers & Pages → Create → Pages → Connect to Git** → pick `ssrauf/lavindia-jewellery`.
-2. Build command `npm run build` · Output directory `dist` · Production branch `main`. Add the environment variable `NODE_VERSION=22`.
-3. Settings → Bindings → **D1 database**: variable `DB` → `bhavana-db`. (`wrangler.toml` already declares this.)
-4. Settings → Variables and Secrets: `ADMIN_EMAIL` (plain) and `ADMIN_PASSWORD_HASH` (secret).
-5. From then on, every `git push` to `main` deploys to production and every other branch gets a preview URL.
+Live: **https://lavindia-jewellery.pages.dev** · Admin: **https://lavindia-jewellery.pages.dev/admin**
 
-**Manual deploy:** `npm run build && npx wrangler pages deploy dist --project-name lavindia-jewellery`.
+The Pages project `lavindia-jewellery` is already set up: D1 binding `DB` → `bhavana-db`, plus `ADMIN_EMAIL` and the
+`ADMIN_PASSWORD_HASH` secret for production and preview.
+
+**Automatic deploys from GitHub (one-time, about 2 minutes):** `.github/workflows/deploy.yml` tests, builds and deploys on every push
+(`main` = production, other branches = preview URLs). To turn it on:
+1. Cloudflare → My Profile → **API Tokens → Create Token → "Edit Cloudflare Workers" template** (it includes Pages). Add **D1: Edit**, then create it.
+2. GitHub → `ssrauf/lavindia-jewellery` → Settings → Secrets and variables → Actions → add the secrets
+   `CLOUDFLARE_API_TOKEN` (the token) and `CLOUDFLARE_ACCOUNT_ID` = `04515bb2c926c0f51dbe1b4e52738a97`.
+3. Push any commit, or go to Actions → "Build & deploy" → Run workflow.
+
+Until the token is added, the workflow still runs the tests and the build, and skips the deploy with a notice.
+
+**Manual deploy from a laptop:** `npx wrangler login && npm run build && npx wrangler pages deploy dist --project-name lavindia-jewellery`.
 
 ## Rollback
 

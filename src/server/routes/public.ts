@@ -65,7 +65,7 @@ publicApi.get('/search', async (c) => {
 });
 
 const lineSchema = z.object({ code: z.string().regex(/^JW-\d{5}$/), qty: z.number().int().min(1).max(10), variant: z.string().max(80).default('') });
-const cartSchema = z.object({ items: z.array(lineSchema).min(1).max(30), coupon: z.string().max(30).optional().default('') });
+const cartSchema = z.object({ items: z.array(lineSchema).min(1).max(30), coupon: z.string().max(30).optional().default(''), phone: z.string().regex(/^[6-9]\d{9}$/).optional() });
 
 async function priceCart(env: Env, items: z.infer<typeof lineSchema>[], couponCode: string, phone?: string) {
   const codes = [...new Set(items.map((i) => i.code))];
@@ -100,7 +100,7 @@ async function priceCart(env: Env, items: z.infer<typeof lineSchema>[], couponCo
 publicApi.post('/cart/price', async (c) => {
   const p = cartSchema.safeParse(await c.req.json().catch(() => null));
   if (!p.success) return c.json({ error: 'Your bag looks invalid. Please refresh and try again.' }, 400);
-  const { settings, ...rest } = await priceCart(c.env, p.data.items, p.data.coupon);
+  const { settings, ...rest } = await priceCart(c.env, p.data.items, p.data.coupon, p.data.phone);
   return c.json({ ...rest, free_over: settings.shipping.free_over });
 });
 
