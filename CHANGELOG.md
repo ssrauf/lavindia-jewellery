@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/), versions follow SemVer.
+
+## [1.0.0] — 2026-11-28
+
+### Added
+- **Storefront (SSR on Cloudflare Pages + Hono):**
+  - Home page with a hero banner carousel (separate desktop and mobile art), category tiles, new arrivals, bestsellers, a festive edit, the founder story, testimonials, trust badges and an Instagram/follow strip.
+  - Shop and category pages with filters (category, price, material, occasion, sale) in a bottom sheet on mobile and a sidebar on desktop. Sorting, pagination, and search by name or product code (`JW-12345`, `jw 12345` or just `12345`).
+  - Product pages with a swipeable gallery, desktop zoom on hover, variants, delivery-PIN check, share, related products, "recently viewed", and Product + Breadcrumb JSON-LD.
+  - Bag drawer, wishlist, and a guest checkout with PIN → city/state auto-fill, saved address, coupon field and gift wrap.
+  - **WhatsApp checkout:** orders are re-priced on the server, given an ID like `LJ-YYMMDD-XXXX`, saved to D1, and sent to WhatsApp (`wa.me/918520873829`) with the message already filled in.
+  - Order success page (auto-opens WhatsApp, copy-message fallback, follow prompt), order tracking by ID + phone, and an account page that keeps orders on the device.
+  - About (founder & CEO Bhavana, since 2020), Contact, FAQ, Shipping, Returns, Privacy, Terms and Care-guide pages.
+  - A floating WhatsApp button, social icons in the header, footer, product and success pages, and a follow prompt after add-to-bag.
+  - Announcement bar, floating promo text and sale badges (all controlled from admin), plus festival themes (Diwali, Eid, Holi, Valentine's, wedding season).
+- **Admin panel (`/admin`, React + MUI, pink re-theme of spike-admin-ui-system patterns):**
+  - Dashboard showing orders, revenue, pending payments, top products and low stock.
+  - Products: create/edit, drag-and-drop multi-image upload with automatic WebP compression, auto-generated unique 5-digit codes, variants, badges, SEO fields, bulk actions, and CSV import/export.
+  - Categories, banners (with exact size guidance and scheduling), coupons (percent/flat, minimum cart, maximum discount, scope, dates, usage limits, first order only).
+  - Orders: status pipeline (Pending → Paid → Packed → Shipped → Delivered / Cancelled), one-tap WhatsApp reply to the customer, printable invoice/label.
+  - Pages editor, plus Settings for brand, contact, WhatsApp, UPI ID and QR, social links (add any network), shipping rules, theme, ticker and SEO.
+  - Every admin save clears the edge cache straight away, so changes show on the live site within seconds.
+- **Platform:**
+  - D1 schema with automatic first-run bootstrap, media stored in D1 (no R2 needed), and D1-backed rate limiting.
+  - Strict CSP, HSTS, an HttpOnly/SameSite=Strict admin session, CSRF tokens, and PBKDF2 password hashing.
+  - Anti-scraping: blocks scripted user agents while allowing Google, Bing, social-preview and AI-answer crawlers.
+  - SEO, GEO and AEO: sitemap.xml, robots.txt, llms.txt, canonical/OG/Twitter tags, Organization/WebSite/Product/FAQ/Breadcrumb JSON-LD, and semantic headings.
+  - Unit tests for pricing, coupons, shipping, order IDs, the WhatsApp message builder and product codes (`npm test`).
+
+### Changed
+- Brand renamed from "Bhavana Jewels" to **Lavindia Jewellery** (order prefix `BJ-` → `LJ-`).
+
+### Notes
+- Google Sign-In code is in place but switched off. It turns on automatically once a Google OAuth Client ID is saved in Admin → Settings → SEO & analytics (Google Client ID).
