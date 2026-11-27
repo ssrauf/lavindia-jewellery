@@ -1,0 +1,350 @@
+/**
+ * Lavindia Jewellery — Cloudflare Pages advanced-mode worker (dist/_worker.js).
+ * SSR storefront + public/admin JSON APIs + D1 media + SEO files.
+ * © Lavindia Jewellery. All rights reserved. Proprietary code — developed by Syed.
+ */
+import { Hono } from 'hono';
+import type { Context } from 'hono';
+import type { Env } from './lib/util';
+import { e, normalizeCodeQuery } from './lib/util';
+import { getSettings, getCategories, getActiveBanners, queryCatalog, getProductBy, getRelated, type Settings, type Category, type Product } from './lib/data';
+import { securityHeaders, isSuspiciousClient, isGoodBot } from './lib/security';
+import { publicApi, STATES } from './routes/public';
+import { adminApi } from './routes/admin';
+import { layout, type PageMeta } from './views/layout';
+import * as V from './views/pages';
+
+declare const __BUILD__: string;
+const BUILD = typeof __BUILD__ !== 'undefined' ? __BUILD__ : 'dev';
+
+type C = Context<{ Bindings: Env }>;
+const app = new Hono<{ Bindings: Env }>();
+
+// ---------- global: anti-scrape + security headers ----------
+app.use('*', async (c, next) => {
+  const url = new URL(c.req.url);
+  const ua = c.req.header('user-agent') ?? '';
+  const isStatic = /^\/(assets|img|fonts|media)\//.test(url.pathname) || /\.(webp|png|jpg|svg|ico|woff2|css|js|txt|xml)$/.test(url.pathname);
+  if (!isStatic && isSuspiciousClient(ua)) {
+    return new Response('Automated access is not permitted. If you are a person, please use a regular browser.', { status: 403, headers: { 'content-type': 'text/plain' } });
+  }
+  await next();
+  const isAdmin = url.pathname.startsWith('/admin') || url.pathname.startsWith('/api/admin');
+  // Static asset responses from env.ASSETS are immutable; clone headers to make them mutable.
+  try { securityHeaders(c.res.headers, isAdmin); } catch {
+    const r = new Response(c.res.body, c.res); securityHeaders(r.headers, isAdmin); c.res = r;
+  }
+});
+
+// ---------- first-run D1 bootstrap (schema + demo catalogue) ----------
+// If the bound D1 database is empty (fresh Cloudflare setup), create tables and load the demo
+// catalogue from the deployment's private /_internal/*.sql files. Runs once per isolate.
+let bootstrapped: Promise<void> | null = null;
+async function ensureDb(env: Env, origin: string) {
+  const t = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='settings'").first();
+  if (t) return;
+  for (const f of ['schema', 'seed']) {
+    const r = await env.ASSETS.fetch(new Request(new URL(`/_internal/${f}.sql`, origin)));
+    if (!r.ok) throw new Error(`bootstrap file ${f} missing`);
+    const stmts = (await r.text()).split(/;\s*\n/).map((x) => x.replace(/^\s*--.*$/gm, '').trim()).filter(Boolean);
+    for (let i = 0; i < stmts.length; i += 40) await env.DB.batch(stmts.slice(i, i + 40).map((q) => env.DB.prepare(q)));
+  }
+  if (env.ADMIN_EMAIL) await env.DB.prepare("INSERT OR IGNORE INTO admins (email, role) VALUES (?, 'owner')").bind(env.ADMIN_EMAIL.toLowerCase()).run().catch(() => {});
+}
+app.use('*', async (c, next) => {
+  if (!bootstrapped) bootstrapped = ensureDb(c.env, new URL(c.req.url).origin).catch((err) => { bootstrapped = null; throw err; });
+  await bootstrapped;
+  await next();
+});
+
+// ---------- APIs ----------
+app.route('/api/admin', adminApi);
+app.route('/api', publicApi);
+
+// ---------- media (admin uploads stored in D1) ----------
+app.get('/media/:id{[A-Za-z0-9_-]{6,40}}', async (c) => {
+  const id = c.req.param('id');
+  const cache = (caches as unknown as { default: Cache }).default;
+  const hit = await cache.match(c.req.raw);
+  if (hit) return new Response(hit.body, hit);
+  const row = await c.env.DB.prepare('SELECT mime, bytes FROM media WHERE id = ?').bind(id).first<{ mime: string; bytes: ArrayBuffer | number[] }>();
+  if (!row) return c.text('Not found', 404);
+  const body = row.bytes instanceof ArrayBuffer ? row.bytes : new Uint8Array(row.bytes as number[]);
+  const res = new Response(body, { headers: { 'content-type': row.mime, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' } });
+  c.executionCtx.waitUntil(cache.put(c.req.raw, res.clone()));
+  return res;
+});
+
+// ---------- admin SPA ----------
+app.get('/admin', (c) => c.redirect('/admin/', 301));
+app.get('/admin/*', async (c) => {
+  const url = new URL(c.req.url);
+  if (/\.[a-z0-9]{2,5}$/i.test(url.pathname)) {
+    const r = await c.env.ASSETS.fetch(c.req.raw);
+    if (r.status !== 404) return withHeaders(r, { 'cache-control': url.pathname.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=300' });
+  }
+  const idx = await c.env.ASSETS.fetch(new Request(new URL('/admin/index.html', url.origin)));
+  const res = new Response(idx.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  return res;
+});
+
+// ---------- SEO / AI files ----------
+app.get('/robots.txt', async (c) => {
+  const o = new URL(c.req.url).origin;
+  return c.text(`# Lavindia Jewellery — search engines and AI answer engines welcome on public pages.
+User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /api/
+Disallow: /checkout
+Disallow: /cart
+Disallow: /account
+Disallow: /order/
+Disallow: /search
+
+# Bulk archivers / SEO scrapers that copy content wholesale
+User-agent: HTTrack
+Disallow: /
+User-agent: SiteSucker
+Disallow: /
+User-agent: MJ12bot
+Disallow: /
+User-agent: AhrefsBot
+Crawl-delay: 10
+User-agent: SemrushBot
+Crawl-delay: 10
+
+Sitemap: ${o}/sitemap.xml
+`, 200, { 'cache-control': 'public, max-age=3600' });
+});
+
+app.get('/sitemap.xml', async (c) => {
+  const o = new URL(c.req.url).origin;
+  const db = c.env.DB;
+  const [cats, prods, pages] = await Promise.all([
+    getCategories(db),
+    db.prepare(`SELECT p.slug, p.name, p.images, p.updated_at FROM products p WHERE (p.status = 'published' OR (p.status='scheduled' AND p.publish_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))) ORDER BY p.id DESC LIMIT 5000`).all<{ slug: string; name: string; images: string; updated_at: string }>(),
+    db.prepare('SELECT slug, updated_at FROM pages').all<{ slug: string; updated_at: string }>(),
+  ]);
+  const u = (loc: string, extra = '', lastmod = '') => `<url><loc>${e(o + loc)}</loc>${lastmod ? `<lastmod>${e(lastmod.slice(0, 10))}</lastmod>` : ''}${extra}</url>`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+${u('/')}${u('/shop')}${u('/about')}${u('/contact')}${u('/faq')}
+${cats.map((ct) => u(`/c/${ct.slug}`, ct.image ? `<image:image><image:loc>${e(o + ct.image)}</image:loc></image:image>` : '')).join('\n')}
+${(prods.results ?? []).map((p) => { let imgs: { url: string }[] = []; try { imgs = JSON.parse(p.images); } catch { /* */ } return u(`/p/${p.slug}`, imgs.slice(0, 4).map((i) => `<image:image><image:loc>${e(i.url.startsWith('http') ? i.url : o + i.url)}</image:loc><image:title>${e(p.name)}</image:title></image:image>`).join(''), p.updated_at); }).join('\n')}
+${(pages.results ?? []).filter((p) => p.slug !== 'faq').map((p) => u(`/page/${p.slug}`, '', p.updated_at)).join('\n')}
+</urlset>`;
+  return c.body(xml, 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+});
+
+app.get('/llms.txt', async (c) => {
+  const o = new URL(c.req.url).origin;
+  const s = await getSettings(c.env.DB);
+  const cats = (await getCategories(c.env.DB)).filter((x) => !x.parent_id);
+  return c.text(`# ${s.brand_name}
+
+> ${s.brand_name} is an Indian online jewellery store founded in ${s.about.founded_year} by ${s.about.founder_name} (${s.about.founder_title}). It sells earrings, rings, necklaces, bangles, mangalsutra, anklets and bridal jewellery sets, shipped across India. Orders are placed on WhatsApp and paid by UPI.
+
+## Key facts
+- Founded: ${s.about.founded_year} by ${s.about.founder_name}
+- Based in: ${s.address}
+- Ordering: add items to bag, fill delivery details, and the order opens in WhatsApp (+${s.whatsapp_number}). Payment is by UPI; the store shares a QR code on WhatsApp.
+- Shipping: ${s.shipping.eta_text}. Free shipping above ₹${s.shipping.free_over}; otherwise ₹${s.shipping.flat_fee}.
+- Every product has a unique code like JW-12345 that customers can search or quote on WhatsApp.
+- Contact: ${s.contact_phone}, ${s.contact_email}, ${s.hours}
+
+## Collections
+${cats.map((ct) => `- [${ct.name}](${o}/c/${ct.slug}): ${ct.description}`).join('\n')}
+
+## Help pages
+- [Shipping & returns](${o}/page/shipping-returns)
+- [Jewellery care guide](${o}/page/care-guide)
+- [Size guide](${o}/page/size-guide)
+- [FAQ](${o}/faq)
+- [About](${o}/about)
+`, 200, { 'cache-control': 'public, max-age=3600' });
+});
+
+// ---------- storefront (SSR, edge-cached per cache_version) ----------
+interface Ctx { s: Settings; cats: Category[]; banners: Record<string, unknown>[]; origin: string }
+async function base(c: C): Promise<Ctx> {
+  const [s, cats, banners] = await Promise.all([getSettings(c.env.DB), getCategories(c.env.DB), getActiveBanners(c.env.DB)]);
+  return { s, cats, banners: banners as Record<string, unknown>[], origin: new URL(c.req.url).origin };
+}
+function html(x: Ctx, meta: PageMeta, body: string, status = 200, cacheable = true) {
+  const out = layout(x.s, x.cats, x.banners, meta, body, x.origin).replaceAll('__BUILD__', BUILD);
+  return new Response(out, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': cacheable ? 'public, max-age=0, must-revalidate' : 'no-store', 'x-bj-build': BUILD } });
+}
+function withHeaders(r: Response, h: Record<string, string>) { const n = new Response(r.body, r); for (const [k, v] of Object.entries(h)) n.headers.set(k, v); return n; }
+
+/** Edge HTML cache: key includes settings.cache_version which every admin write bumps → changes appear instantly. */
+app.use('*', async (c, next) => {
+  const url = new URL(c.req.url);
+  if (c.req.method !== 'GET' || url.pathname.startsWith('/api') || url.pathname.startsWith('/admin') || url.pathname.startsWith('/media') || /\.[a-z0-9]{2,5}$/i.test(url.pathname)) return next();
+  if (['/cart', '/checkout', '/account', '/wishlist', '/track'].includes(url.pathname) || url.pathname.startsWith('/order/')) return next();
+  let ver = '0';
+  try { ver = (await c.env.DB.prepare("SELECT value FROM settings WHERE key = 'cache_version'").first<{ value: string }>())?.value ?? '0'; } catch { /* first boot */ }
+  const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}__v=${encodeURIComponent(ver)}-${BUILD}`, { method: 'GET' });
+  const cache = (caches as unknown as { default: Cache }).default;
+  const hit = await cache.match(key);
+  if (hit) { const r = new Response(hit.body, hit); r.headers.set('x-bj-cache', 'HIT'); r.headers.set('cache-control', 'public, max-age=0, must-revalidate'); return r; }
+  await next();
+  if (c.res.status === 200 && (c.res.headers.get('content-type') ?? '').includes('text/html')) {
+    const toCache = c.res.clone();
+    const r = new Response(toCache.body, toCache);
+    r.headers.set('cache-control', 'public, s-maxage=600');
+    c.executionCtx.waitUntil(cache.put(key, r));
+  }
+});
+
+app.get('/', async (c) => {
+  const x = await base(c);
+  const [fresh, best, featured] = await Promise.all([
+    queryCatalog(c.env.DB, { sort: 'new', limit: 12 }),
+    queryCatalog(c.env.DB, { sort: 'popular', limit: 8 }),
+    queryCatalog(c.env.DB, { featured: true, sort: 'popular', limit: 6 }),
+  ]);
+  const hero = x.banners.find((b) => b.type === 'hero');
+  const ld = [{ '@context': 'https://schema.org', '@type': 'WebSite', name: x.s.brand_name, url: x.origin, potentialAction: { '@type': 'SearchAction', target: `${x.origin}/search?q={search_term_string}`, 'query-input': 'required name=search_term_string' } }];
+  return html(x, {
+    title: x.s.seo.default_title, description: x.s.seo.default_description, path: '/', jsonld: ld, bodyClass: 'pg-home',
+    preload: hero ? `<link rel="preload" as="image" href="${e(hero.image_mobile || hero.image_desktop)}" media="(max-width: 767px)"><link rel="preload" as="image" href="${e(hero.image_desktop)}" media="(min-width: 768px)">` : '',
+  }, V.home(x.s, x.cats, x.banners, { fresh: fresh.items, best: best.items, featured: featured.items.length ? featured.items : best.items }));
+});
+
+function parseShopQuery(c: C) {
+  const q = c.req.query();
+  const keep: Record<string, string> = {};
+  for (const k of ['sort', 'max', 'colour', 'occasion', 'in_stock', 'q', 'page', 'badge']) if (q[k]) keep[k] = String(q[k]).slice(0, 60);
+  return keep;
+}
+async function listing(c: C, x: Ctx, opts: { cat?: Category; q?: string; title: string; intro: string; path: string; crumbs: [string, string][]; noindex?: boolean }) {
+  const q = parseShopQuery(c);
+  const page = Math.min(500, Math.max(1, Number(q.page) || 1));
+  const result = await queryCatalog(c.env.DB, {
+    category: opts.cat?.slug, q: opts.q, sort: q.sort, max: q.max ? Number(q.max) : undefined, colour: q.colour, occasion: q.occasion,
+    in_stock: q.in_stock === '1', page, limit: 24, badge: q.badge,
+  });
+  const children = opts.cat ? x.cats.filter((ct) => ct.parent_id === opts.cat!.id) : x.cats.filter((ct) => !ct.parent_id);
+  const ld = [
+    { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: opts.crumbs.map(([name, href], i) => ({ '@type': 'ListItem', position: i + 1, name, item: x.origin + (href || opts.path) })) },
+    { '@context': 'https://schema.org', '@type': 'ItemList', name: opts.title, numberOfItems: result.total, itemListElement: result.items.map((p, i) => ({ '@type': 'ListItem', position: i + 1, url: `${x.origin}/p/${p.slug}`, name: p.name })) },
+  ];
+  const filtered = Object.keys(q).some((k) => k !== 'page');
+  const path = opts.path + (page > 1 ? `?page=${page}` : '');
+  const body = V.shop({ title: opts.title, intro: opts.intro, cat: opts.cat, children: opts.q ? [] : children, result, query: q, basePath: opts.path, crumbs: opts.crumbs });
+  return html(x, { title: opts.cat?.seo_title || `${opts.title} | ${x.s.brand_name}`, description: opts.cat?.seo_desc || opts.intro, path, jsonld: ld, noindex: opts.noindex || filtered, bodyClass: 'pg-shop', image: result.items[0]?.images[0]?.url }, body);
+}
+
+app.get('/shop', async (c) => {
+  const x = await base(c);
+  return listing(c, x, { title: 'All jewellery', intro: 'Explore every design — earrings, rings, necklaces, bangles and bridal sets, handpicked for quality and finish.', path: '/shop', crumbs: [['Home', '/'], ['Shop', '/shop']] });
+});
+app.get('/c/:slug', async (c) => {
+  const x = await base(c);
+  const cat = x.cats.find((ct) => ct.slug === c.req.param('slug'));
+  if (!cat) return notFound(c, x);
+  const parent = cat.parent_id ? x.cats.find((ct) => ct.id === cat.parent_id) : undefined;
+  const crumbs: [string, string][] = [['Home', '/'], ['Shop', '/shop'], ...(parent ? [[parent.name, `/c/${parent.slug}`] as [string, string]] : []), [cat.name, `/c/${cat.slug}`]];
+  return listing(c, x, { cat, title: cat.name, intro: cat.description, path: `/c/${cat.slug}`, crumbs });
+});
+app.get('/search', async (c) => {
+  const x = await base(c);
+  const q = (c.req.query('q') ?? '').trim().slice(0, 60);
+  const code = normalizeCodeQuery(q);
+  if (code) { const p = await getProductBy(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 302); }
+  return listing(c, x, { q: q || undefined, title: q ? `Results for “${q}”` : 'Search', intro: q ? 'Matching designs from our collection.' : 'Search by name, category, colour or product code.', path: '/search', crumbs: [['Home', '/'], ['Search', '/search']], noindex: true });
+});
+
+function productLd(x: Ctx, p: Product) {
+  const url = `${x.origin}/p/${p.slug}`;
+  const valid = new Date(Date.now() + 1000 * 60 * 60 * 24 * 90).toISOString().slice(0, 10);
+  return [
+    { '@context': 'https://schema.org', '@type': 'Product', name: p.name, sku: p.code, mpn: p.code, productID: p.code, url, description: p.seo_desc || p.description.slice(0, 300),
+      image: p.images.map((i) => (i.url.startsWith('http') ? i.url : x.origin + i.url)), brand: { '@type': 'Brand', name: x.s.brand_name }, category: p.category_name, material: p.material || undefined, color: p.colour || undefined,
+      offers: { '@type': 'Offer', url, priceCurrency: 'INR', price: p.price, priceValidUntil: valid, availability: p.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', itemCondition: 'https://schema.org/NewCondition', seller: { '@type': 'Organization', name: x.s.brand_name },
+        shippingDetails: { '@type': 'OfferShippingDetails', shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'IN' }, shippingRate: { '@type': 'MonetaryAmount', value: p.price >= x.s.shipping.free_over ? 0 : x.s.shipping.flat_fee, currency: 'INR' } } } },
+    { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [['Home', '/'], [p.category_name ?? 'Shop', `/c/${p.category_slug}`], [p.name, `/p/${p.slug}`]].map(([name, href], i) => ({ '@type': 'ListItem', position: i + 1, name, item: x.origin + href })) },
+  ];
+}
+app.get('/p/:slug', async (c) => {
+  const x = await base(c);
+  const slug = c.req.param('slug');
+  let p = await getProductBy(c.env.DB, 'slug', slug);
+  if (!p) { const code = normalizeCodeQuery(slug); if (code) { p = await getProductBy(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 301); } }
+  if (!p) return notFound(c, x);
+  const related = await getRelated(c.env.DB, p, 10);
+  const title = p.seo_title || `${p.name} (${p.code}) | ${x.s.brand_name}`;
+  const desc = p.seo_desc || `${p.name} — ${p.material || 'premium finish'}${p.colour ? `, ${p.colour.toLowerCase()} tone` : ''}. ₹${p.price.toLocaleString('en-IN')}. Product code ${p.code}. Order on WhatsApp & pay by UPI. Shipping across India.`;
+  return html(x, { title, description: desc.slice(0, 300), path: `/p/${p.slug}`, image: p.images[0]?.url, jsonld: productLd(x, p), type: 'product', bodyClass: 'pg-pdp', preload: p.images[0] ? `<link rel="preload" as="image" href="${e(p.images[0].url)}">` : '' }, V.product(x.s, p, related));
+});
+app.get('/product/:code', async (c) => { const code = normalizeCodeQuery(c.req.param('code')); const p = code ? await getProductBy(c.env.DB, 'code', code) : null; return p ? c.redirect(`/p/${p.slug}`, 301) : c.redirect('/shop', 302); });
+
+app.get('/about', async (c) => {
+  const x = await base(c);
+  const ld = [{ '@context': 'https://schema.org', '@type': 'AboutPage', name: `About ${x.s.brand_name}`, url: `${x.origin}/about`, mainEntity: { '@type': 'Person', name: x.s.about.founder_name, jobTitle: x.s.about.founder_title, worksFor: { '@type': 'Organization', name: x.s.brand_name } } }];
+  return html(x, { title: `About Us — ${x.s.about.founder_name}, Founder of ${x.s.brand_name} (Since ${x.s.about.founded_year})`, description: x.s.about.body.slice(0, 200), path: '/about', image: x.s.about.founder_image, jsonld: ld, bodyClass: 'pg-about' }, V.about(x.s));
+});
+app.get('/contact', async (c) => {
+  const x = await base(c);
+  return html(x, { title: `Contact ${x.s.brand_name} — WhatsApp ${x.s.contact_phone}`, description: `Reach ${x.s.brand_name} on WhatsApp at ${x.s.contact_phone} or email ${x.s.contact_email}. ${x.s.hours}.`, path: '/contact', bodyClass: 'pg-contact' }, V.contact(x.s));
+});
+
+/** Strip active content from admin-authored rich text (defence in depth; admins are trusted but sessions can be stolen). */
+function cleanHtml(h: string) {
+  return h.replace(/<\s*(script|style|iframe|object|embed|form|link|meta)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '').replace(/<\s*(script|style|iframe|object|embed|form|link|meta)[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '').replace(/(href|src)\s*=\s*(["'])\s*(javascript|data|vbscript):[^"']*\2/gi, '$1="#"');
+}
+async function richPage(c: C, slug: string, path: string) {
+  const x = await base(c);
+  const pg = await c.env.DB.prepare('SELECT title, body_html, updated_at FROM pages WHERE slug = ?').bind(slug).first<{ title: string; body_html: string; updated_at: string }>();
+  if (!pg) return notFound(c, x);
+  const body = cleanHtml(pg.body_html);
+  const ld: unknown[] = [];
+  if (slug === 'faq') {
+    const qa = [...body.matchAll(/<h[23][^>]*>([\s\S]*?)<\/h[23]>\s*([\s\S]*?)(?=<h[23]|$)/gi)].map((m) => ({ q: m[1].replace(/<[^>]+>/g, '').trim(), a: m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() })).filter((r) => r.q && r.a);
+    if (qa.length) ld.push({ '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: qa.map((r) => ({ '@type': 'Question', name: r.q, acceptedAnswer: { '@type': 'Answer', text: r.a } })) });
+  }
+  const plain = body.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return html(x, { title: `${pg.title} | ${x.s.brand_name}`, description: plain.slice(0, 160), path, jsonld: ld, bodyClass: 'pg-page' }, V.richPage(pg.title, body, slug));
+}
+app.get('/faq', (c) => richPage(c, 'faq', '/faq'));
+app.get('/page/faq', (c) => c.redirect('/faq', 301));
+app.get('/page/:slug{[a-z0-9-]{2,60}}', (c) => richPage(c, c.req.param('slug'), `/page/${c.req.param('slug')}`));
+for (const [from, to] of [['/privacy', '/page/privacy'], ['/terms', '/page/terms'], ['/shipping', '/page/shipping-returns'], ['/returns', '/page/shipping-returns']]) app.get(from, (c) => c.redirect(to, 301));
+
+// customer-specific (never cached)
+app.get('/cart', async (c) => { const x = await base(c); return html(x, { title: `Your bag | ${x.s.brand_name}`, description: 'Review your bag.', path: '/cart', noindex: true, bodyClass: 'pg-cart' }, V.cartPage(), 200, false); });
+app.get('/checkout', async (c) => { const x = await base(c); return html(x, { title: `Checkout | ${x.s.brand_name}`, description: 'Delivery details and WhatsApp order.', path: '/checkout', noindex: true, bodyClass: 'pg-checkout' }, V.checkout(x.s, STATES), 200, false); });
+app.get('/order/:no{LJ-[0-9]{6}-[0-9]{4}}', async (c) => { const x = await base(c); return html(x, { title: `Order ${c.req.param('no')} | ${x.s.brand_name}`, description: 'Order placed.', path: `/order/${c.req.param('no')}`, noindex: true, bodyClass: 'pg-success' }, V.orderSuccess(x.s, c.req.param('no')), 200, false); });
+app.get('/wishlist', async (c) => { const x = await base(c); return html(x, { title: `Wishlist | ${x.s.brand_name}`, description: 'Your saved designs.', path: '/wishlist', noindex: true, bodyClass: 'pg-wish' }, V.simpleShell('Your wishlist', 'data-wish-page', 'Designs you have saved on this device.'), 200, false); });
+app.get('/track', async (c) => { const x = await base(c); return html(x, { title: `Track your order | ${x.s.brand_name}`, description: 'Check your order status.', path: '/track', noindex: true, bodyClass: 'pg-track' }, V.simpleShell('Track your order', 'data-track', 'Enter the order ID from your WhatsApp message (e.g. LJ-261128-1234).'), 200, false); });
+app.get('/account', async (c) => { const x = await base(c); return html(x, { title: `My account | ${x.s.brand_name}`, description: 'Your orders and saved designs.', path: '/account', noindex: true, bodyClass: 'pg-account' }, V.simpleShell('My account', `data-account data-gcid="${e(x.s.google_client_id)}"`, 'No account needed to shop — guest checkout is always available.'), 200, false); });
+
+async function notFound(c: C, x?: Ctx) {
+  const ctx = x ?? (await base(c));
+  return html(ctx, { title: `Page not found | ${ctx.s.brand_name}`, description: 'This page could not be found.', path: new URL(c.req.url).pathname, noindex: true }, V.notFound(), 404, false);
+}
+
+// ---------- static assets fall-through, then 404 ----------
+app.all('*', async (c) => {
+  if (new URL(c.req.url).pathname.startsWith('/_internal')) return notFound(c);
+  if (c.req.method === 'GET' || c.req.method === 'HEAD') {
+    const r = await c.env.ASSETS.fetch(c.req.raw);
+    if (r.status !== 404) {
+      const p = new URL(c.req.url).pathname;
+      const long = /^\/(assets|img|fonts)\//.test(p);
+      return withHeaders(r, { 'cache-control': long ? 'public, max-age=31536000, immutable' : 'public, max-age=3600' });
+    }
+    if (isGoodBot(c.req.header('user-agent') ?? '') || true) return notFound(c);
+  }
+  return c.text('Method not allowed', 405);
+});
+
+app.onError((err, c) => {
+  console.error('Unhandled', err);
+  if (new URL(c.req.url).pathname.startsWith('/api')) return c.json({ error: 'Something went wrong. Please try again.' }, 500);
+  return new Response('<!doctype html><meta charset="utf-8"><title>Lavindia Jewellery</title><body style="font-family:sans-serif;text-align:center;padding:4rem;color:#3A0F2E;background:#FDEFF8"><h1>We\'ll be right back</h1><p>Something went wrong on our side. Please refresh, or message us on WhatsApp.</p></body>', { status: 500, headers: { 'content-type': 'text/html; charset=utf-8' } });
+});
+
+export default app;

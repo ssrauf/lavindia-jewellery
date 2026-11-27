@@ -1,0 +1,196 @@
+/**
+ * Public API (/api/*) — catalog, search, cart pricing, WhatsApp orders, PIN lookup, customer Google login.
+ * © Lavindia Jewellery. All rights reserved. Developed by Syed.
+ */
+import { Hono } from 'hono';
+import { z } from 'zod';
+import type { Env } from '../lib/util';
+import { normalizeCodeQuery, randomCodeDigits } from '../lib/util';
+import { getSettings, getCategories, getActiveBanners, queryCatalog, getProductBy, getRelated, mapProduct, PRODUCT_SELECT, PUBLISHED_WHERE } from '../lib/data';
+import { buildLines, couponDiscount, shippingFor, orderNumber, whatsappUrl, type CatalogItem, type CouponRow } from '../lib/pricing';
+import { rateLimit, clientIp, verifyGoogleToken, createSession, readSession, destroySession } from '../lib/security';
+import { parseJSON } from '../lib/util';
+
+export const publicApi = new Hono<{ Bindings: Env }>();
+
+publicApi.use('*', async (c, next) => {
+  const ok = await rateLimit(c.env.DB, `api:${clientIp(c)}`, 240, 60);
+  if (!ok) return c.json({ error: 'Too many requests. Please slow down.' }, 429);
+  await next();
+  if (!c.res.headers.has('Cache-Control')) c.res.headers.set('Cache-Control', 'no-store');
+});
+
+publicApi.get('/settings/public', async (c) => {
+  const [settings, banners, categories] = await Promise.all([getSettings(c.env.DB), getActiveBanners(c.env.DB), getCategories(c.env.DB)]);
+  return c.json({ ...settings, banners, categories });
+});
+
+const catalogQ = z.object({
+  category: z.string().max(80).optional(), q: z.string().max(80).optional(), sort: z.string().max(20).optional(),
+  min: z.coerce.number().int().min(0).optional(), max: z.coerce.number().int().min(0).optional(),
+  material: z.string().max(60).optional(), occasion: z.string().max(40).optional(), colour: z.string().max(40).optional(),
+  in_stock: z.string().optional(), page: z.coerce.number().int().min(1).max(500).optional(), limit: z.coerce.number().int().min(1).max(24).optional(),
+  badge: z.string().max(20).optional(),
+});
+
+publicApi.get('/catalog', async (c) => {
+  const p = catalogQ.safeParse(c.req.query());
+  if (!p.success) return c.json({ error: 'Invalid filters' }, 400);
+  const d = p.data;
+  return c.json(await queryCatalog(c.env.DB, { ...d, in_stock: d.in_stock === '1' }));
+});
+
+publicApi.get('/products/:code', async (c) => {
+  const code = normalizeCodeQuery(c.req.param('code'));
+  if (!code) return c.json({ error: 'Not found' }, 404);
+  const product = await getProductBy(c.env.DB, 'code', code);
+  if (!product) return c.json({ error: 'Not found' }, 404);
+  return c.json({ product, related: await getRelated(c.env.DB, product) });
+});
+
+publicApi.get('/search', async (c) => {
+  const q = (c.req.query('q') ?? '').trim().slice(0, 60);
+  if (q.length < 2) return c.json({ items: [] });
+  const code = normalizeCodeQuery(q);
+  if (code) {
+    const p = await getProductBy(c.env.DB, 'code', code);
+    if (p) return c.json({ items: [p] });
+  }
+  let res = await queryCatalog(c.env.DB, { q, sort: 'popular', limit: 8 });
+  if (!res.items.length && q.length > 3) {
+    // typo tolerance: progressively shorter stems ("jhumka" ← "jhumkaa", "neckles" → "neck")
+    for (let n = q.length - 1; n >= 3 && !res.items.length; n--) res = await queryCatalog(c.env.DB, { q: q.slice(0, n), sort: 'popular', limit: 8 });
+  }
+  return c.json({ items: res.items });
+});
+
+const lineSchema = z.object({ code: z.string().regex(/^JW-\d{5}$/), qty: z.number().int().min(1).max(10), variant: z.string().max(80).default('') });
+const cartSchema = z.object({ items: z.array(lineSchema).min(1).max(30), coupon: z.string().max(30).optional().default('') });
+
+async function priceCart(env: Env, items: z.infer<typeof lineSchema>[], couponCode: string, phone?: string) {
+  const codes = [...new Set(items.map((i) => i.code))];
+  const placeholders = codes.map(() => '?').join(',');
+  const { results } = await env.DB.prepare(
+    `${PRODUCT_SELECT.replace('SELECT p.*', `SELECT p.*, (${PUBLISHED_WHERE}) AS status_ok, c.parent_id AS parent_category_id`)} WHERE p.code IN (${placeholders})`).bind(...codes).all();
+  const catalog = new Map<string, CatalogItem>();
+  for (const r of results ?? []) {
+    const p = mapProduct(r as Record<string, unknown>);
+    const raw = r as Record<string, unknown>;
+    catalog.set(p.code, { code: p.code, name: p.name, price: p.price, stock: p.stock, category_id: p.category_id, parent_category_id: (raw.parent_category_id as number) ?? null, image: p.images[0]?.url ?? '', status_ok: !!raw.status_ok });
+  }
+  const { lines, warnings } = buildLines(items, catalog);
+  const subtotal = lines.reduce((s, l) => s + l.line_total, 0);
+  let discount = 0;
+  let coupon: { code: string; ok: boolean; message: string } | undefined;
+  if (couponCode) {
+    const code = couponCode.trim().toUpperCase();
+    const row = await env.DB.prepare('SELECT * FROM coupons WHERE code = ?').bind(code).first<Record<string, unknown>>();
+    const cr: CouponRow | null = row ? { ...(row as unknown as CouponRow), scope_categories: parseJSON(row.scope_categories, []), scope_products: parseJSON(row.scope_products, []) } : null;
+    let first = true;
+    if (cr?.first_order_only && phone) first = !(await env.DB.prepare("SELECT 1 FROM orders WHERE phone = ? AND status != 'Cancelled'").bind(phone).first());
+    const res = couponDiscount(cr, lines, catalog, new Date(), first);
+    discount = res.discount;
+    coupon = { code, ok: res.ok, message: res.message };
+  }
+  const settings = await getSettings(env.DB);
+  const shipping = shippingFor(subtotal - discount, settings.shipping, lines.length > 0);
+  return { items: lines, subtotal, discount, shipping, total: Math.max(0, subtotal - discount + shipping), coupon, warnings, settings };
+}
+
+publicApi.post('/cart/price', async (c) => {
+  const p = cartSchema.safeParse(await c.req.json().catch(() => null));
+  if (!p.success) return c.json({ error: 'Your bag looks invalid. Please refresh and try again.' }, 400);
+  const { settings, ...rest } = await priceCart(c.env, p.data.items, p.data.coupon);
+  return c.json({ ...rest, free_over: settings.shipping.free_over });
+});
+
+const STATES = ['Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jammu and Kashmir', 'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh', 'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal'];
+export { STATES };
+
+const orderSchema = cartSchema.extend({
+  customer: z.object({
+    name: z.string().trim().min(2).max(80),
+    phone: z.string().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
+    alt_phone: z.string().regex(/^([6-9]\d{9})?$/).optional().default(''),
+    email: z.string().email().max(120).optional().or(z.literal('')).default(''),
+  }),
+  address: z.object({
+    line1: z.string().trim().min(3).max(150), line2: z.string().trim().min(3).max(150), landmark: z.string().max(100).optional().default(''),
+    pin: z.string().regex(/^[1-9]\d{5}$/), city: z.string().trim().min(2).max(60), state: z.enum(STATES as [string, ...string[]]),
+    type: z.enum(['Home', 'Work']).default('Home'), notes: z.string().max(300).optional().default(''),
+    gift_wrap: z.boolean().optional().default(false), gift_message: z.string().max(200).optional().default(''),
+  }),
+});
+
+publicApi.post('/orders', async (c) => {
+  if (!(await rateLimit(c.env.DB, `order:${clientIp(c)}`, 8, 600))) return c.json({ error: 'Too many orders from this network. Please try again in a few minutes or message us on WhatsApp.' }, 429);
+  const p = orderSchema.safeParse(await c.req.json().catch(() => null));
+  if (!p.success) return c.json({ error: 'Please check your details.', details: p.error.flatten() }, 400);
+  const d = p.data;
+  const priced = await priceCart(c.env, d.items, d.coupon, d.customer.phone);
+  if (!priced.items.length) return c.json({ error: 'Items in your bag are no longer available.', warnings: priced.warnings }, 409);
+  if (priced.settings.shipping.blocked_pins.includes(d.address.pin)) return c.json({ error: 'Sorry, we do not deliver to this PIN code yet. Please message us on WhatsApp.' }, 400);
+  const user = await readSession(c, 'customer');
+  const couponApplied = priced.coupon?.ok ? priced.coupon.code : '';
+  let order_no = '';
+  for (let i = 0; i < 5; i++) {
+    order_no = orderNumber(new Date(), randomCodeDigits().slice(1));
+    const r = await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO orders (order_no, customer, address, items, subtotal, discount, shipping, total, coupon_code, status, user_email, phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)`)
+      .bind(order_no, JSON.stringify(d.customer), JSON.stringify(d.address), JSON.stringify(priced.items), priced.subtotal, priced.discount, priced.shipping, priced.total, couponApplied, user?.email ?? '', d.customer.phone).run();
+    if (r.meta.changes) break;
+  }
+  const stmts = priced.items.map((l) => c.env.DB.prepare('UPDATE products SET sales_count = sales_count + ? WHERE code = ?').bind(l.qty, l.code));
+  if (couponApplied) stmts.push(c.env.DB.prepare('UPDATE coupons SET used_count = used_count + 1 WHERE code = ?').bind(couponApplied));
+  if (stmts.length) await c.env.DB.batch(stmts);
+  const origin = new URL(c.req.url).origin;
+  const wa = whatsappUrl(priced.settings.whatsapp_number, {
+    brand: priced.settings.brand_name, order_no, lines: priced.items, subtotal: priced.subtotal, discount: priced.discount,
+    shipping: priced.shipping, total: priced.total, coupon: couponApplied, customer: d.customer, address: d.address, origin,
+  });
+  return c.json({ order_no, total: priced.total, message: wa.message, whatsapp_url: wa.url, warnings: priced.warnings });
+});
+
+publicApi.get('/orders/:no', async (c) => {
+  const no = c.req.param('no');
+  if (!/^LJ-\d{6}-\d{4}$/.test(no)) return c.json({ error: 'Not found' }, 404);
+  const o = await c.env.DB.prepare('SELECT order_no, items, subtotal, discount, shipping, total, status, created_at, tracking FROM orders WHERE order_no = ?').bind(no).first<Record<string, unknown>>();
+  if (!o) return c.json({ error: 'Not found' }, 404);
+  return c.json({ ...o, items: parseJSON(o.items, []) });
+});
+
+publicApi.get('/pin/:pin', async (c) => {
+  const pin = c.req.param('pin');
+  if (!/^[1-9]\d{5}$/.test(pin)) return c.json({ error: 'Invalid PIN' }, 400);
+  try {
+    const r = await fetch(`https://api.postalpincode.in/pincode/${pin}`, { cf: { cacheTtl: 86400, cacheEverything: true }, signal: AbortSignal.timeout(4500) } as RequestInit);
+    const j = (await r.json()) as { Status: string; PostOffice?: { District: string; State: string; Block?: string; Name: string }[] }[];
+    const po = j?.[0]?.PostOffice?.[0];
+    if (j?.[0]?.Status !== 'Success' || !po) return c.json({ error: 'PIN not found' }, 404);
+    const res = c.json({ city: po.District, district: po.District, state: po.State });
+    res.headers.set('Cache-Control', 'public, max-age=86400');
+    return res;
+  } catch { return c.json({ error: 'Lookup unavailable' }, 503); }
+});
+
+publicApi.post('/auth/google', async (c) => {
+  if (!(await rateLimit(c.env.DB, `glogin:${clientIp(c)}`, 20, 600))) return c.json({ error: 'Too many attempts' }, 429);
+  const body = (await c.req.json().catch(() => ({}))) as { credential?: string };
+  const settings = await getSettings(c.env.DB);
+  const u = await verifyGoogleToken(body.credential ?? '', settings.google_client_id);
+  if (!u) return c.json({ error: 'Google sign-in failed' }, 401);
+  await c.env.DB.prepare('INSERT INTO users (email, name, picture) VALUES (?, ?, ?) ON CONFLICT(email) DO UPDATE SET name = excluded.name, picture = excluded.picture').bind(u.email, u.name, u.picture).run();
+  await createSession(c, 'customer', u);
+  return c.json({ user: u });
+});
+
+publicApi.get('/auth/me', async (c) => {
+  const s = await readSession(c, 'customer');
+  if (!s) return c.json({ user: null });
+  const { results } = await c.env.DB.prepare('SELECT order_no, total, status, created_at FROM orders WHERE user_email = ? ORDER BY id DESC LIMIT 20').bind(s.email).all();
+  return c.json({ user: { email: s.email, name: s.name, picture: s.picture }, orders: results ?? [] });
+});
+
+publicApi.post('/auth/logout', async (c) => { await destroySession(c, 'customer'); return c.json({ ok: true }); });
+
+publicApi.all('*', (c) => c.json({ error: 'Not found' }, 404));
