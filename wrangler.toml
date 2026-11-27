@@ -1,0 +1,10 @@
+# Cloudflare Pages config — Lavindia Jewellery. Developed by Syed.
+name = "lavindia-jewellery"
+pages_build_output_dir = "dist"
+compatibility_date = "2025-09-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bhavana-db"
+database_id = "fd564f97-7050-4f5c-992a-f0819f764f3e"
+migrations_dir = "db/migrations"

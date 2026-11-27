@@ -1,0 +1,12 @@
+node_modules
+dist
+.dev.vars
+.wrangler
+apps/admin/node_modules
+apps/admin/dist
+*.log
+.env*
+.test-build
+
+# Raw AI source images (~315 MB); optimised WebP output is committed in public/img
+assets/raw/
