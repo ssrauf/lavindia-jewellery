@@ -17,3 +17,7 @@
 - Local test OK: SSR pages, cart, checkout → wa.me URL, admin login/dashboard/products/orders. Playwright screenshot scripts /tmp/shots.py /tmp/e2e.py /tmp/adm.py (UA must not be headless — anti-scrape blocks it).
 - CSP: no inline scripts; config passed via <script type=application/json id=bj-cfg>.
 - Remaining: remote D1 migrate+seed, GitHub repo, Pages deploy (direct upload), docs.
+
+## Deployed (03:55 IST)
+- Live https://lavindia-jewellery.pages.dev (Direct Upload project; deploy c4b76832). Remote D1 bootstrapped (151 products). GitHub ssrauf/lavindia-jewellery (private); Actions deploy activates when CLOUDFLARE_API_TOKEN secret is added.
+- Manual deploy path without token: /tmp/up/upload.mjs (Pages upload-token JWT) + D1 import stash + MCP deployment create.
