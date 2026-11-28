@@ -167,9 +167,20 @@ ${cats.map((ct) => `- [${ct.name}](${o}/c/${ct.slug}): ${ct.description}`).join(
 
 // ---------- storefront (SSR, edge-cached per cache_version) ----------
 interface Ctx { s: Settings; cats: Category[]; banners: Record<string, unknown>[]; origin: string }
+// In-isolate memo of the shared layout data (settings + categories + banners). Valid while cache_version is unchanged,
+// so an admin save shows up on the next request, yet most requests cost 1 row read instead of ~200.
+let baseMemo: { ver: string; at: number; data: Omit<Ctx, 'origin'> } | null = null;
+async function cacheVersion(db: D1Database) {
+  try { return (await db.prepare("SELECT value FROM settings WHERE key = 'cache_version'").first<{ value: string }>())?.value ?? '0'; } catch { return '0'; }
+}
 async function base(c: C): Promise<Ctx> {
+  const origin = new URL(c.req.url).origin;
+  const ver = await cacheVersion(c.env.DB);
+  if (baseMemo && baseMemo.ver === ver && Date.now() - baseMemo.at < 300_000) return { ...baseMemo.data, origin };
   const [s, cats, banners] = await Promise.all([getSettings(c.env.DB), getCategories(c.env.DB), getActiveBanners(c.env.DB)]);
-  return { s, cats, banners: banners as Record<string, unknown>[], origin: new URL(c.req.url).origin };
+  const data = { s, cats, banners: banners as Record<string, unknown>[] };
+  baseMemo = { ver, at: Date.now(), data };
+  return { ...data, origin };
 }
 function html(x: Ctx, meta: PageMeta, body: string, status = 200, cacheable = true) {
   const out = layout(x.s, x.cats, x.banners, meta, body, x.origin).replaceAll('__BUILD__', BUILD);
@@ -177,13 +188,16 @@ function html(x: Ctx, meta: PageMeta, body: string, status = 200, cacheable = tr
 }
 function withHeaders(r: Response, h: Record<string, string>) { const n = new Response(r.body, r); for (const [k, v] of Object.entries(h)) n.headers.set(k, v); return n; }
 
+const htmlMemo = new Map<string, { at: number; body: string }>();
 /** Edge HTML cache: key includes settings.cache_version which every admin write bumps → changes appear instantly. */
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   if (c.req.method !== 'GET' || url.pathname.startsWith('/api') || url.pathname.startsWith('/admin') || url.pathname.startsWith('/media') || /\.[a-z0-9]{2,5}$/i.test(url.pathname)) return next();
   if (['/cart', '/checkout', '/account', '/wishlist', '/track'].includes(url.pathname) || url.pathname.startsWith('/order/')) return next();
-  let ver = '0';
-  try { ver = (await c.env.DB.prepare("SELECT value FROM settings WHERE key = 'cache_version'").first<{ value: string }>())?.value ?? '0'; } catch { /* first boot */ }
+  const ver = await cacheVersion(c.env.DB);
+  const memKey = `${url.pathname}${url.search}|${ver}|${BUILD}`;
+  const mem = htmlMemo.get(memKey);
+  if (mem && Date.now() - mem.at < 300_000) return new Response(mem.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=0, must-revalidate', 'x-bj-cache': 'MEM', 'x-bj-build': BUILD } });
   const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}__v=${encodeURIComponent(ver)}-${BUILD}`, { method: 'GET' });
   const cache = (caches as unknown as { default: Cache }).default;
   const hit = await cache.match(key);
@@ -191,6 +205,8 @@ app.use('*', async (c, next) => {
   await next();
   if (c.res.status === 200 && (c.res.headers.get('content-type') ?? '').includes('text/html')) {
     const toCache = c.res.clone();
+    if (htmlMemo.size > 80) htmlMemo.delete(htmlMemo.keys().next().value as string);
+    htmlMemo.set(memKey, { at: Date.now(), body: await c.res.clone().text() });
     const r = new Response(toCache.body, toCache);
     r.headers.set('cache-control', 'public, s-maxage=600');
     c.executionCtx.waitUntil(cache.put(key, r));
@@ -343,6 +359,12 @@ app.all('*', async (c) => {
 
 app.onError((err, c) => {
   console.error('Unhandled', err);
+  const msg = String((err as Error)?.message ?? err);
+  if (/row read limit|row write limit|exceeded.*D1|D1_ERROR.*limit/i.test(msg)) {
+    const q = { 'retry-after': '3600', 'cache-control': 'no-store' };
+    if (new URL(c.req.url).pathname.startsWith('/api')) return c.json({ error: 'We are very busy right now. Please try again in a little while, or message us on WhatsApp.' }, 503, q);
+    return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lavindia Jewellery</title><body style="font-family:sans-serif;text-align:center;padding:4rem 1.5rem;color:#3A0F2E;background:#FDEFF8"><h1 style="font-family:Georgia,serif">Lavindia Jewellery</h1><p>We are very busy right now. Please check back shortly, or order directly on WhatsApp.</p><p><a style="color:#B0126F" href="https://wa.me/918520873829">Chat on WhatsApp</a></p></body>', { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', ...q } });
+  }
   if (new URL(c.req.url).pathname.startsWith('/api')) return c.json({ error: 'Something went wrong. Please try again.' }, 500);
   return new Response('<!doctype html><meta charset="utf-8"><title>Lavindia Jewellery</title><body style="font-family:sans-serif;text-align:center;padding:4rem;color:#3A0F2E;background:#FDEFF8"><h1>We\'ll be right back</h1><p>Something went wrong on our side. Please refresh, or message us on WhatsApp.</p></body>', { status: 500, headers: { 'content-type': 'text/html; charset=utf-8' } });
 });

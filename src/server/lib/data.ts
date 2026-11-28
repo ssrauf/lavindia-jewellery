@@ -110,11 +110,19 @@ export const PRODUCT_SELECT = `SELECT p.*, c.slug AS category_slug, c.name AS ca
 /** Published = status published, or scheduled with publish_at in the past. */
 export const PUBLISHED_WHERE = `(p.status = 'published' OR (p.status = 'scheduled' AND p.publish_at IS NOT NULL AND p.publish_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now')))`;
 
+/** One cheap grouped count (≈150 rows) instead of a per-category correlated scan (was ≈3,000+ rows per call). */
 export async function getCategories(db: D1Database, activeOnly = true): Promise<Category[]> {
-  const { results } = await db.prepare(
-    `SELECT c.*, (SELECT COUNT(*) FROM products p WHERE (p.category_id = c.id OR p.category_id IN (SELECT id FROM categories WHERE parent_id = c.id)) AND ${PUBLISHED_WHERE}) AS product_count
-     FROM categories c ${activeOnly ? 'WHERE c.is_active = 1' : ''} ORDER BY c.sort, c.name`).all<Category>();
-  return results ?? [];
+  const [cats, counts] = await db.batch([
+    db.prepare(`SELECT c.* FROM categories c ${activeOnly ? 'WHERE c.is_active = 1' : ''} ORDER BY c.sort, c.name`),
+    db.prepare(`SELECT p.category_id AS id, COUNT(*) AS n FROM products p WHERE ${PUBLISHED_WHERE} GROUP BY p.category_id`),
+  ]);
+  const own = new Map<number, number>();
+  for (const r of (counts.results ?? []) as { id: number; n: number }[]) own.set(r.id, r.n);
+  const list = (cats.results ?? []) as unknown as Category[];
+  const total = new Map<number, number>();
+  for (const c of list) total.set(c.id, (total.get(c.id) ?? 0) + (own.get(c.id) ?? 0));
+  for (const c of list) if (c.parent_id) total.set(c.parent_id, (total.get(c.parent_id) ?? 0) + (own.get(c.id) ?? 0));
+  return list.map((c) => ({ ...c, product_count: total.get(c.id) ?? 0 }));
 }
 
 export async function getActiveBanners(db: D1Database) {
