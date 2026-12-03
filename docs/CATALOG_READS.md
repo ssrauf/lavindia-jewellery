@@ -4,7 +4,7 @@
 
 `src/server/lib/catalog-read.ts` is a bounded, version-aware read projection for public catalogue browsing, search, product pages, related products, and public category hierarchy. It contains no customer, order, coupon, session, admin, or media data. It is not an order/pricing cache and does not replace the SQL reads used to calculate cart totals or create orders.
 
-The projection is per D1 binding (`WeakMap`) and has one build singleflight per binding. The first read probes the public candidate row count and fetches one sentinel row past the bound. It stores a projection only when the candidate catalogue is at most 2,000 products and the serialized mapped product data is at most 12 MiB. A catalogue over either limit uses the existing indexed SQL path (`queryCatalog`) and therefore cannot silently lose products. The overflow test inserts 2,001 additional products and verifies the SQL result total rather than accepting a truncated snapshot.
+The projection is per D1 binding (`WeakMap`) and has one build singleflight per binding. The first read checks for a single matching id past offset 2,000 before loading full product records, then guards the bounded fetch against concurrent growth. It stores a projection only when the candidate catalogue is at most 2,000 products and the serialized mapped product data is at most 12 MiB. A version-scoped negative cache suppresses repeat probes for 30 seconds. A catalogue over either limit uses the existing indexed SQL path (`queryCatalog`) and therefore cannot silently lose products. The overflow test inserts 2,001 additional products and verifies the SQL result total rather than accepting a truncated snapshot.
 
 ## Visibility and parity rules
 

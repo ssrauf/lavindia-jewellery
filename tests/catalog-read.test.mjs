@@ -110,6 +110,10 @@ test('catalogues above the bound use indexed SQL and do not drop rows', async ()
   const result = await C.readCatalog(large, { limit: 24 });
   assert.equal(result.total, 2152);
   assert.equal(C.catalogReadState(large).products, 0, 'oversized catalogue must not be partially cached');
-  assert.ok(large.statements >= 6, 'measurement distinguishes bound probe from indexed SQL fallback');
+  const first = large.statements;
+  large.resetMetrics();
+  const second = await C.readCatalog(large, { limit: 24 });
+  assert.equal(second.total, 2152);
+  assert.equal(first - large.statements, 2, 'repeated overflow skips version read and candidate probe; only fallback queries remain');
   large.sqlite.close();
 });

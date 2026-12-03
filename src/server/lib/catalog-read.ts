@@ -48,6 +48,7 @@ type Entry = {
 
 type BindingState = {
   entry?: Entry;
+  fallback?: { version: string; until: number };
   version?: { value: string; at: number };
   versionPromise?: Promise<string | null>;
 };
@@ -118,14 +119,14 @@ async function buildSnapshot(db: D1Database): Promise<Snapshot | null> {
   const now = Date.now();
   // Fetch one sentinel row past the bound. If it exists, callers use indexed
   // SQL instead; no product is silently omitted from a public response.
-  const [count, rows, cats] = await db.batch([
-    db.prepare(`SELECT COUNT(*) AS n FROM products p JOIN categories c ON c.id = p.category_id WHERE ${PUBLIC_CANDIDATE_WHERE}`),
+  const sentinel = await db.prepare(`SELECT p.id FROM products p JOIN categories c ON c.id=p.category_id WHERE ${PUBLIC_CANDIDATE_WHERE} LIMIT 1 OFFSET ?`).bind(CATALOG_SNAPSHOT_BOUND).first();
+  if (sentinel) return null;
+  const [rows, cats] = await db.batch([
     db.prepare(`${PRODUCT_SELECT} WHERE ${PUBLIC_CANDIDATE_WHERE} ORDER BY p.id DESC LIMIT ?`).bind(CATALOG_SNAPSHOT_BOUND + 1),
-    db.prepare('SELECT * FROM categories WHERE is_active = 1 ORDER BY sort, name, id'),
+    db.prepare('SELECT * FROM categories WHERE is_active = 1 ORDER BY sort, name, id LIMIT 501'),
   ]);
-  const total = Number((count.results?.[0] as { n?: number } | undefined)?.n ?? 0);
   const rawRows = (rows.results ?? []) as D1Row[];
-  if (total > CATALOG_SNAPSHOT_BOUND || rawRows.length > CATALOG_SNAPSHOT_BOUND) return null;
+  if (rawRows.length > CATALOG_SNAPSHOT_BOUND) return null; // also handle growth between probe and batch
   const products = rawRows.map(mapProduct);
   // The row bound is the hard cap. The byte guard prevents a small number of
   // unusually large admin-authored descriptions/images from exhausting memory.
@@ -144,6 +145,7 @@ async function buildSnapshot(db: D1Database): Promise<Snapshot | null> {
 async function ensureEntry(db: D1Database, state: BindingState, version: string): Promise<Entry | null> {
   const existing = state.entry;
   const now = Date.now();
+  if (state.fallback?.version === version && state.fallback.until > now) return null;
   if (existing && existing.version === version && now - existing.snapshot.builtAt < CATALOG_MAX_STALE_MS) return existing;
   if (existing?.buildPromise) {
     const snapshot = await existing.buildPromise;
@@ -154,7 +156,10 @@ async function ensureEntry(db: D1Database, state: BindingState, version: string)
   state.entry = holder;
   const snapshot = await buildPromise;
   if (!snapshot) {
-    if (state.entry === holder) state.entry = undefined;
+    if (state.entry === holder) {
+      state.entry = undefined;
+      state.fallback = { version, until: Date.now() + 30_000 };
+    }
     return null;
   }
   const entry: Entry = { version, snapshot };
@@ -165,7 +170,7 @@ async function ensureEntry(db: D1Database, state: BindingState, version: string)
 async function refreshStocks(db: D1Database, entry: Entry): Promise<void> {
   if (entry.stockPromise) return entry.stockPromise;
   entry.stockPromise = (async () => {
-    const { results } = await db.prepare(`SELECT p.id, p.stock FROM products p JOIN categories c ON c.id = p.category_id WHERE ${PUBLIC_CANDIDATE_WHERE}`).all<{ id: number; stock: number }>();
+    const { results } = await db.prepare(`SELECT p.id, p.stock FROM products p JOIN categories c ON c.id = p.category_id WHERE ${PUBLIC_CANDIDATE_WHERE} LIMIT ?`).bind(CATALOG_SNAPSHOT_BOUND + 1).all<{ id: number; stock: number }>();
     const stocks = new Map((results ?? []).map((r) => [Number(r.id), Number(r.stock)]));
     // If the catalogue grew past the bound, do not partially refresh a bounded
     // projection: the next public read falls back to indexed SQL.
@@ -183,6 +188,7 @@ async function currentEntry(db: D1Database): Promise<Entry | null> {
   const state = stateFor(db);
   const now = Date.now();
   const current = state.entry;
+  if (current?.buildPromise) { await current.buildPromise; return state.entry?.buildPromise ? null : state.entry ?? null; }
   // Fresh-window hits avoid even a version SELECT. This is the intended warm
   // path for browse traffic.
   if (current && now - current.snapshot.builtAt < CATALOG_FRESH_MS) return current;

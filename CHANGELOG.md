@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+- P3 follow-up: fix the footer wordmark contrast found by the real browser audit. A catalogue over the memory bound now probes one id and remembers the SQL fallback for 30 seconds instead of repeatedly loading 2,001 full product records. No change to checkout or production data.
+
 - P3: bounded typo-tolerant search and more filters, explicit demo labels, verified-only social links, safer mobile navigation, keyboard focus and contrast, plus four-viewport local browser checks.
 
 - P2: bounded catalogue reads for public routes with SQL overflow fallback, strict settings validation and customer-bound order tracking; added a 351-file image inventory and synthetic data regressions.

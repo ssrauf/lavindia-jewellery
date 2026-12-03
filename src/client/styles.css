@@ -598,3 +598,6 @@ input, select, textarea { font: inherit; color: inherit; }
   .reveal { opacity: 1; transform: none; }
 }
 @media print { .hdr, .tabbar, .wa-fab, .float-chip, .ftr, .announce { display: none !important; } }
+
+/* Keep the editorial wordmark readable on the plum footer, not just on white. */
+.ftr-brand .logo-sub { color: #F5DFA7; }
