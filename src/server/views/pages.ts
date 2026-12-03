@@ -217,8 +217,8 @@ export function checkout(s: Settings, states: string[]) {
         <label class="f-check"><input type="checkbox" name="gift_wrap" data-gift-toggle><span>${icon('gift')} Add gift wrap & a note</span></label>
         <div class="field" data-gift-msg hidden><label for="f-gm">Gift message</label><textarea id="f-gm" name="gift_message" rows="2" maxlength="200"></textarea></div>
       </section>
-      <section class="co-sec pay-box"><h2 class="h3">Payment</h2><p><strong>UPI via WhatsApp.</strong> After you tap the button, WhatsApp opens with your order details. Just press send — we'll reply with our UPI QR code. Pay with any UPI app and share the screenshot to confirm.</p></section>
-      <div class="sticky-buy co-submit"><button class="btn btn-lg btn-wa btn-block" type="submit" data-place><svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Z"/></svg> Order on WhatsApp · <span data-co-total>—</span></button></div>
+      <section class="co-sec pay-box"><h2 class="h3">Payment</h2><p><strong>UPI via WhatsApp.</strong> After you tap the button, WhatsApp opens with your order request. Review it and press send — we'll reply with payment instructions and check availability. Pay by UPI only after we reply.</p></section>
+      <div class="sticky-buy co-submit"><button class="btn btn-lg btn-wa btn-block" type="submit" data-place><svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22a10 10 0 1 0 2-20Z"/></svg> Prepare WhatsApp order · <span data-co-total>—</span></button></div>
     </form>
     <aside class="co-summary" data-co-summary aria-label="Order summary"><div class="skeleton-list"></div></aside>
   </div>
@@ -227,16 +227,22 @@ export function checkout(s: Settings, states: string[]) {
 
 export function orderSuccess(s: Settings, no: string) {
   const hasUpiDetails = Boolean(s.upi_id || s.upi_qr);
-  const upiCopy = [s.upi_id ? `UPI ID: <strong>${e(s.upi_id)}</strong>` : '', s.upi_payee ? `Payee: ${e(s.upi_payee)}` : ''].filter(Boolean).join('<br>');
+  // Older settings rows may contain demo placeholders even though the current
+  // defaults are blank. Never present those as a real payment destination.
+  const placeholderUpi = /^(?:lavindia(?:\.jewellery)?|bhavana(?:\.jewels)?)@(?:upi|ybl|ibl|paytm)$/i.test(String(s.upi_id || '').trim());
+  const placeholderPayee = /^(?:bhavana(?:\s+(?:jewels|jewellery))?|lavindia(?:\s+jewellery)?)$/i.test(String(s.upi_payee || '').trim());
+  const showUpiDetails = hasUpiDetails && !placeholderUpi && !(!s.upi_id && placeholderPayee);
+  const upiCopy = [s.upi_id && !placeholderUpi ? `UPI ID: <strong>${e(s.upi_id)}</strong>` : '', s.upi_payee && !placeholderPayee ? `Payee: ${e(s.upi_payee)}` : ''].filter(Boolean).join('<br>');
   return `<div class="wrap narrow success" data-success="${e(no)}">
   <div class="success-mark">${icon('check')}</div>
   <p class="eyebrow">Order ${e(no)}</p>
-  <h1 class="h1">Finish your order on WhatsApp</h1>
-  <ol class="next-steps"><li><strong>Send the order message</strong> that opened in WhatsApp.</li><li><strong>We send payment instructions</strong> and confirm the total.</li><li><strong>Pay by UPI</strong> and share the payment screenshot.</li><li><strong>We confirm the order</strong> and share the next steps.</li></ol>
+  <h1 class="h1">Your order request is ready</h1>
+  <p class="lead">Nothing is confirmed yet. Send the WhatsApp message so we can check the details, availability and payment instructions with you.</p>
+  <ol class="next-steps"><li><strong>Review the order message</strong> that opened in WhatsApp.</li><li><strong>Send it to us</strong> so we can check your request.</li><li><strong>Wait for our payment instructions</strong> before paying by UPI.</li><li><strong>Share the payment screenshot</strong> when we ask for it.</li></ol>
   <div class="success-actions"><a class="btn btn-lg btn-wa" data-wa-again href="https://wa.me/${e(s.whatsapp_number)}" target="_blank" rel="noopener">Open WhatsApp</a><button class="btn btn-ghost" type="button" data-copy-msg>${icon('copy')} Copy order message</button></div>
-  ${hasUpiDetails ? `<details class="upi-box"><summary>Prefer to pay now? View UPI details</summary><div>${s.upi_qr ? `<img src="${e(s.upi_qr)}" alt="UPI QR code${s.upi_payee ? ` for ${e(s.upi_payee)}` : ''}" width="220" height="220" loading="lazy">` : ''}${upiCopy ? `<p>${upiCopy}</p>` : ''}<p class="hint">Please still send the WhatsApp message with your order ID so we can match your payment.</p></div></details>` : '<p class="hint">No direct UPI details are configured here. We will send the QR code through WhatsApp.</p>'}
+  ${showUpiDetails ? `<details class="upi-box"><summary>Prefer to view configured UPI details</summary><div>${s.upi_qr ? `<img src="${e(s.upi_qr)}" alt="UPI QR code${s.upi_payee && !placeholderPayee ? ` for ${e(s.upi_payee)}` : ''}" width="220" height="220" loading="lazy">` : ''}${upiCopy ? `<p>${upiCopy}</p>` : ''}<p class="hint">Please send the WhatsApp message first so we can match any payment to your request.</p></div></details>` : '<p class="hint">No direct UPI details are configured here. We will send the QR code through WhatsApp. Payment is not confirmed until we reply.</p>'}
   <section class="co-summary" data-order-summary></section>
-  <div class="follow-cta"><h2 class="h3">Thank you for choosing ${e(s.brand_name)}.</h2><p>We will continue the order conversation on WhatsApp.</p>${hasSocialLinks(s) ? socialLinks(s) : ''}</div>
+  <div class="follow-cta"><h2 class="h3">Thank you for choosing ${e(s.brand_name)}.</h2><p>We will continue the request on WhatsApp; delivery is arranged only after we confirm the order with you.</p>${hasSocialLinks(s) ? socialLinks(s) : ''}</div>
 </div>`;
 }
 

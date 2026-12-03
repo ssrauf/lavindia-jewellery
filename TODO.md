@@ -5,7 +5,8 @@
 - [x] P1 foundation: strict server/admin checks, clean audits, safe release routing.
 - [x] P2: seed and category rollups verified; public catalogue lookup measured and protected APIs tested.
 - [x] P3 storefront integration: accessible controls, catalogue filters, and honest demo/social defaults; full AA and performance measured separately in P7.
-- [ ] P4–P8: see [acceptance ledger](docs/ACCEPTANCE.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md). No later phase is implied by baseline test success.
+- [x] P4 transaction and handoff implementation with disposable database/unit tests. Real bank/WhatsApp delivery and Google sign-in are not asserted.
+- [ ] P5–P8: see [acceptance ledger](docs/ACCEPTANCE.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md). No later phase is implied by baseline test success.
 
 
 ## Owner actions (one-time)

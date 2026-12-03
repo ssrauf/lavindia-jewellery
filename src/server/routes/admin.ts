@@ -10,6 +10,7 @@ import { getSettings, saveSettings, mapProduct, PRODUCT_SELECT, audit, getCatego
 import { invalidateCatalogRead } from '../lib/catalog-read';
 import { createSession, readSession, destroySession, verifyPassword, verifyGoogleToken, rateLimit, clientIp, hashPassword, type SessionRow } from '../lib/security';
 import { settingsPatchSchema, settingsSchema, mergeSettingsPatch } from '../lib/settings-validation';
+import { transitionOrder, type OrderTransitionInput } from '../lib/order-transition';
 
 type Vars = { admin: SessionRow };
 export const adminApi = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -422,18 +423,16 @@ adminApi.put('/orders/:id{[0-9]+}', async (c) => {
   const p = z.object({ status: z.enum(['Pending', 'Paid', 'Packed', 'Shipped', 'Delivered', 'Cancelled']).optional(), notes: z.string().max(2000).optional(), tracking: z.string().max(120).optional() })
     .safeParse(await c.req.json().catch(() => null));
   if (!p.success) return c.json({ error: 'Invalid update' }, 400);
-  const before = await c.env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<Record<string, unknown>>();
-  if (!before) return c.json({ error: 'Not found' }, 404);
-  const d = { status: p.data.status ?? before.status, notes: p.data.notes ?? before.notes, tracking: p.data.tracking ?? before.tracking };
-  // stock: decrement when an order is first marked Paid, restore if a paid order is cancelled
-  const stockStmts: D1PreparedStatement[] = [];
-  const items = parseJSON<{ code: string; qty: number }[]>(before.items, []);
-  const wasCommitted = ['Paid', 'Packed', 'Shipped', 'Delivered'].includes(String(before.status));
-  const nowCommitted = ['Paid', 'Packed', 'Shipped', 'Delivered'].includes(String(d.status));
-  if (!wasCommitted && nowCommitted) for (const it of items) stockStmts.push(c.env.DB.prepare('UPDATE products SET stock = MAX(0, stock - ?) WHERE code = ?').bind(it.qty, it.code));
-  if (wasCommitted && d.status === 'Cancelled') for (const it of items) stockStmts.push(c.env.DB.prepare('UPDATE products SET stock = stock + ? WHERE code = ?').bind(it.qty, it.code));
-  await c.env.DB.batch([c.env.DB.prepare('UPDATE orders SET status=?, notes=?, tracking=?, updated_at=? WHERE id=?').bind(d.status, d.notes, d.tracking, nowIso(), id), ...stockStmts]);
-  await audit(c.env.DB, c.get('admin').email, 'update', 'order', String(before.order_no), { status: before.status }, d);
+  const input: OrderTransitionInput = { id, status: p.data.status, notes: p.data.notes, tracking: p.data.tracking };
+  const result = await transitionOrder(c.env.DB, input);
+  if (!result.ok) {
+    const status = result.code === 'NOT_FOUND' ? 404 : result.code === 'INVALID_ITEMS' || result.code === 'INVALID_TRANSITION' || result.code === 'MISSING_SKU' || result.code === 'INSUFFICIENT_STOCK' || result.code === 'CONFLICT' ? 409 : 400;
+    return c.json({ error: result.message, code: result.code }, status);
+  }
+  if (result.changed) {
+    await audit(c.env.DB, c.get('admin').email, 'update', 'order', String(result.order.order_no),
+      { status: result.previousStatus }, { status: result.status, fields: result.changedFields });
+  }
   const r = await c.env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
   return c.json(mapOrder(r));
 });

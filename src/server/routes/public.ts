@@ -8,7 +8,7 @@ import type { Env } from '../lib/util';
 import { normalizeCodeQuery, randomCodeDigits } from '../lib/util';
 import { getSettings, getActiveBanners, mapProduct, PRODUCT_SELECT, PUBLISHED_WHERE } from '../lib/data';
 import { readCatalog, readCategories, readProduct, readRelated } from '../lib/catalog-read';
-import { buildLines, couponDiscount, shippingFor, orderNumber, whatsappUrl, type CatalogItem, type CouponRow } from '../lib/pricing';
+import { applyCoupons, buildLines, shippingFor, orderNumber, whatsappUrl, type CatalogItem, type CouponRow } from '../lib/pricing';
 import { rateLimit, clientIp, verifyGoogleToken, createSession, readSession, destroySession } from '../lib/security';
 import { parseJSON } from '../lib/util';
 
@@ -88,9 +88,17 @@ publicApi.get('/search', async (c) => {
 });
 
 const lineSchema = z.object({ code: z.string().regex(/^JW-\d{5}$/), qty: z.number().int().min(1).max(10), variant: z.string().max(80).default('') });
-const cartSchema = z.object({ items: z.array(lineSchema).min(1).max(30), coupon: z.string().max(30).optional().default(''), phone: z.string().regex(/^[6-9]\d{9}$/).optional() });
+const cartSchema = z.object({ items: z.array(lineSchema).min(1).max(30), coupon: z.string().max(120).optional().default(''), phone: z.string().regex(/^[6-9]\d{9}$/).optional(), expected_total: z.number().int().min(0).optional() });
 
-async function priceCart(env: Env, items: z.infer<typeof lineSchema>[], couponCode: string, phone?: string) {
+function couponCodes(value: string): { codes: string[]; error?: string } {
+  const parts = value.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+  if (parts.length > 3) return { codes: [], error: 'You can use at most three coupons.' };
+  if (new Set(parts).size !== parts.length) return { codes: [], error: 'A coupon cannot be repeated.' };
+  if (parts.some((x) => !/^[A-Z0-9_-]{1,40}$/.test(x))) return { codes: [], error: 'One or more coupon codes are invalid.' };
+  return { codes: parts };
+}
+
+async function priceCart(env: Env, items: z.infer<typeof lineSchema>[], couponCode: string, phone?: string, strict = false) {
   const codes = [...new Set(items.map((i) => i.code))];
   const placeholders = codes.map(() => '?').join(',');
   const { results } = await env.DB.prepare(
@@ -99,25 +107,40 @@ async function priceCart(env: Env, items: z.infer<typeof lineSchema>[], couponCo
   for (const r of results ?? []) {
     const p = mapProduct(r as Record<string, unknown>);
     const raw = r as Record<string, unknown>;
-    catalog.set(p.code, { code: p.code, name: p.name, price: p.price, stock: p.stock, category_id: p.category_id, parent_category_id: (raw.parent_category_id as number) ?? null, image: p.images[0]?.url ?? '', status_ok: !!raw.status_ok });
+    catalog.set(p.code, { code: p.code, name: p.name, price: p.price, stock: p.stock, category_id: p.category_id, parent_category_id: (raw.parent_category_id as number) ?? null, image: p.images[0]?.url ?? '', status_ok: Number(raw.status_ok) === 1, variants: p.variants });
   }
-  const { lines, warnings } = buildLines(items, catalog);
+  const { lines, warnings, errors: itemErrors } = buildLines(items, catalog, { strict });
   const subtotal = lines.reduce((s, l) => s + l.line_total, 0);
   let discount = 0;
   let coupon: { code: string; ok: boolean; message: string } | undefined;
-  if (couponCode) {
-    const code = couponCode.trim().toUpperCase();
-    const row = await env.DB.prepare('SELECT * FROM coupons WHERE code = ?').bind(code).first<Record<string, unknown>>();
-    const cr: CouponRow | null = row ? { ...(row as unknown as CouponRow), scope_categories: parseJSON(row.scope_categories, []), scope_products: parseJSON(row.scope_products, []) } : null;
-    let first = true;
-    if (cr?.first_order_only && phone) first = !(await env.DB.prepare("SELECT 1 FROM orders WHERE phone = ? AND status != 'Cancelled'").bind(phone).first());
-    const res = couponDiscount(cr, lines, catalog, new Date(), first);
-    discount = res.discount;
-    coupon = { code, ok: res.ok, message: res.message };
+  let couponError = '';
+  const parsedCoupons = couponCodes(couponCode);
+  if (parsedCoupons.error) couponError = parsedCoupons.error;
+  if (!couponError && parsedCoupons.codes.length) {
+    const marks = parsedCoupons.codes.map(() => '?').join(',');
+    const { results } = await env.DB.prepare(`SELECT * FROM coupons WHERE code IN (${marks})`).bind(...parsedCoupons.codes).all<Record<string, unknown>>();
+    const rows = new Map((results ?? []).map((row) => [String(row.code).toUpperCase(), row]));
+    const coupons: CouponRow[] = [];
+    for (const code of parsedCoupons.codes) {
+      const row = rows.get(code);
+      if (row) coupons.push({ ...(row as unknown as CouponRow), code, scope_categories: parseJSON<number[]>(row.scope_categories, []), scope_products: parseJSON<string[]>(row.scope_products, []) });
+    }
+    if (coupons.length !== parsedCoupons.codes.length) couponError = 'One or more coupon codes are invalid.';
+    if (!couponError) {
+      const first = phone ? !(await env.DB.prepare("SELECT 1 FROM orders WHERE phone = ? AND status != 'Cancelled' LIMIT 1").bind(phone).first()) : true;
+      const result = applyCoupons(coupons, lines, catalog, new Date(), first);
+      discount = result.discount;
+      coupon = { code: parsedCoupons.codes.join(', '), ok: result.ok, message: result.message };
+      if (!result.ok) couponError = result.message;
+    }
   }
+  if (couponError && !coupon) coupon = { code: parsedCoupons.codes.join(', '), ok: false, message: couponError };
   const settings = await getSettings(env.DB);
+  if (strict && (itemErrors.length || couponError)) {
+    return { items: lines, subtotal, discount: 0, shipping: 0, total: 0, coupon, warnings, errors: [...itemErrors, ...(couponError ? [couponError] : [])], couponCodes: [], settings };
+  }
   const shipping = shippingFor(subtotal - discount, settings.shipping, lines.length > 0);
-  return { items: lines, subtotal, discount, shipping, total: Math.max(0, subtotal - discount + shipping), coupon, warnings, settings };
+  return { items: lines, subtotal, discount, shipping, total: Math.max(0, subtotal - discount + shipping), coupon, warnings, errors: itemErrors, couponCodes: couponError ? [] : parsedCoupons.codes, settings };
 }
 
 publicApi.post('/cart/price', async (c) => {
@@ -145,33 +168,84 @@ const orderSchema = cartSchema.extend({
   }),
 });
 
+class CheckoutConflict extends Error {}
+
+function isOrderNumberCollision(error: unknown): boolean {
+  return /unique constraint failed:\s*orders\.order_no/i.test(String(error));
+}
+
+/** D1 batch is a transaction: a failed statement rolls back the order/coupon claim together. */
+export async function insertPendingOrder(
+  db: D1Database,
+  data: { customer: unknown; address: unknown; items: unknown; subtotal: number; discount: number; shipping: number; total: number; couponCode: string; userEmail: string; phone: string },
+  coupons: string[],
+) {
+  const couponMarks = coupons.map(() => '?').join(',');
+  const available = coupons.length
+    ? `code IN (${couponMarks}) AND is_active = 1
+       AND (usage_limit = 0 OR used_count < usage_limit)
+       AND (starts_at IS NULL OR starts_at = '' OR starts_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+       AND (ends_at IS NULL OR ends_at = '' OR ends_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+       AND (first_order_only = 0 OR NOT EXISTS (SELECT 1 FROM orders WHERE phone = ? AND status != 'Cancelled'))`
+    : '';
+  const availabilityArgs = coupons.length ? [...coupons, data.phone] : [];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const order_no = orderNumber(new Date(), randomCodeDigits().slice(1));
+    const values = [order_no, JSON.stringify(data.customer), JSON.stringify(data.address), JSON.stringify(data.items), data.subtotal, data.discount, data.shipping, data.total, data.couponCode, data.userEmail, data.phone];
+    const insertSql = coupons.length
+      ? `INSERT INTO orders (order_no, customer, address, items, subtotal, discount, shipping, total, coupon_code, status, user_email, phone)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?
+         WHERE (SELECT COUNT(*) FROM coupons WHERE ${available}) = ?`
+      : `INSERT INTO orders (order_no, customer, address, items, subtotal, discount, shipping, total, coupon_code, status, user_email, phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)`;
+    const statements = [db.prepare(insertSql).bind(...values, ...availabilityArgs, ...(coupons.length ? [coupons.length] : []))];
+    if (coupons.length) {
+      // The preceding INSERT does all eligibility checks, before this user's new order exists.
+      // Same D1 transaction: no partial coupon claim when even one code has failed.
+      statements.push(db.prepare(`UPDATE coupons SET used_count = used_count + 1 WHERE code IN (${couponMarks}) AND changes() = 1`).bind(...coupons));
+    }
+    try {
+      const result = await db.batch(statements);
+      if (!result[0]?.meta.changes) throw new CheckoutConflict('The coupon is no longer available.');
+      if (coupons.length && result[1]?.meta.changes !== coupons.length) throw new CheckoutConflict('The coupon is no longer available.');
+      return order_no;
+    } catch (error) {
+      if (isOrderNumberCollision(error)) continue;
+      if (error instanceof CheckoutConflict) throw error;
+      throw error;
+    }
+  }
+  throw new CheckoutConflict('Could not allocate a unique order number. Please try again.');
+}
+
 publicApi.post('/orders', async (c) => {
   if (!(await rateLimit(c.env.DB, `order:${clientIp(c)}`, 8, 600))) return c.json({ error: 'Too many orders from this network. Please try again in a few minutes or message us on WhatsApp.' }, 429);
   const p = orderSchema.safeParse(await c.req.json().catch(() => null));
   if (!p.success) return c.json({ error: 'Please check your details.', details: p.error.flatten() }, 400);
   const d = p.data;
-  const priced = await priceCart(c.env, d.items, d.coupon, d.customer.phone);
-  if (!priced.items.length) return c.json({ error: 'Items in your bag are no longer available.', warnings: priced.warnings }, 409);
+  const priced = await priceCart(c.env, d.items, d.coupon, d.customer.phone, true);
+  if (priced.errors.length || !priced.items.length) return c.json({ error: priced.errors[0] ?? 'Items in your bag are no longer available.', warnings: priced.warnings, details: priced.errors }, 409);
+  if (d.expected_total != null && d.expected_total !== priced.total) {
+    return c.json({ error: 'The total changed while you were checking out. Please review the updated total.', expected_total: d.expected_total, total: priced.total, subtotal: priced.subtotal, discount: priced.discount, shipping: priced.shipping, items: priced.items }, 409);
+  }
   if (priced.settings.shipping.blocked_pins.includes(d.address.pin)) return c.json({ error: 'Sorry, we do not deliver to this PIN code yet. Please message us on WhatsApp.' }, 400);
   const user = await readSession(c, 'customer');
   const couponApplied = priced.coupon?.ok ? priced.coupon.code : '';
-  let order_no = '';
-  for (let i = 0; i < 5; i++) {
-    order_no = orderNumber(new Date(), randomCodeDigits().slice(1));
-    const r = await c.env.DB.prepare(
-      `INSERT OR IGNORE INTO orders (order_no, customer, address, items, subtotal, discount, shipping, total, coupon_code, status, user_email, phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)`)
-      .bind(order_no, JSON.stringify(d.customer), JSON.stringify(d.address), JSON.stringify(priced.items), priced.subtotal, priced.discount, priced.shipping, priced.total, couponApplied, user?.email ?? '', d.customer.phone).run();
-    if (r.meta.changes) break;
+  let order_no: string;
+  try {
+    order_no = await insertPendingOrder(c.env.DB, {
+      customer: d.customer, address: d.address, items: priced.items, subtotal: priced.subtotal, discount: priced.discount,
+      shipping: priced.shipping, total: priced.total, couponCode: couponApplied, userEmail: user?.email ?? '', phone: d.customer.phone,
+    }, priced.couponCodes);
+  } catch (error) {
+    if (error instanceof CheckoutConflict) return c.json({ error: error.message, total: priced.total, subtotal: priced.subtotal, discount: priced.discount, shipping: priced.shipping, items: priced.items }, 409);
+    throw error;
   }
-  const stmts = priced.items.map((l) => c.env.DB.prepare('UPDATE products SET sales_count = sales_count + ? WHERE code = ?').bind(l.qty, l.code));
-  if (couponApplied) stmts.push(c.env.DB.prepare('UPDATE coupons SET used_count = used_count + 1 WHERE code = ?').bind(couponApplied));
-  if (stmts.length) await c.env.DB.batch(stmts);
   const origin = new URL(c.req.url).origin;
   const wa = whatsappUrl(priced.settings.whatsapp_number, {
     brand: priced.settings.brand_name, order_no, lines: priced.items, subtotal: priced.subtotal, discount: priced.discount,
     shipping: priced.shipping, total: priced.total, coupon: couponApplied, customer: d.customer, address: d.address, origin,
   });
-  return c.json({ order_no, total: priced.total, message: wa.message, whatsapp_url: wa.url, warnings: priced.warnings });
+  return c.json({ order_no, total: priced.total, subtotal: priced.subtotal, discount: priced.discount, shipping: priced.shipping, items: priced.items, message: wa.message, whatsapp_url: wa.url, warnings: priced.warnings });
 });
 
 const trackingRequestSchema = z.object({

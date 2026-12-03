@@ -19,6 +19,42 @@ const store = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : d; } catch { return d; } },
   set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
+const SESSION_TTL = 30 * 60 * 1000;
+const sessionStore = {
+  get<T>(k: string, d: T): T {
+    try {
+      const raw = sessionStorage.getItem(k); if (!raw) return d;
+      const v = JSON.parse(raw) as { expires?: number; value?: T };
+      if (!v.expires || v.expires < Date.now()) { sessionStorage.removeItem(k); return d; }
+      return v.value ?? d;
+    } catch { return d; }
+  },
+  set(k: string, value: unknown) { try { sessionStorage.setItem(k, JSON.stringify({ expires: Date.now() + SESSION_TTL, value })); return true; } catch { return false; } },
+  remove(k: string) { try { sessionStorage.removeItem(k); } catch { /* unavailable */ } },
+};
+type SafeOrder = { order_no: string; total: number; at: string; lines: { code: string; name: string; variant?: string; qty: number; line_total?: number }[]; cart_key?: string; pending?: boolean };
+const orderSummaryKey = 'bj_order_summaries';
+const pendingKey = 'bj_pending_order';
+const cartKey = (items = getCart()) => JSON.stringify(items.map((i) => ({ code: i.code, variant: i.variant || '', qty: i.qty })));
+function migrateLegacyOrderData() {
+  // Clear the old address blob without copying any customer fields to durable storage.
+  try { localStorage.removeItem(['bj', 'addr'].join('_')); } catch { /* unavailable */ }
+  const legacyKey = ['bj', 'orders'].join('_');
+  try {
+    const raw = localStorage.getItem(legacyKey);
+    if (raw) {
+      const old = JSON.parse(raw) as Array<Record<string, unknown>>;
+      const safe = old.filter((o) => typeof o.order_no === 'string').map((o) => ({
+        order_no: String(o.order_no), total: Number(o.total) || 0, at: String(o.at || new Date().toISOString()),
+        lines: Array.isArray(o.lines) ? o.lines.map((l) => ({ code: String((l as any).code || ''), name: String((l as any).name || ''), variant: String((l as any).variant || ''), qty: Number((l as any).qty) || 1, line_total: Number((l as any).line_total) || 0 })).filter((l) => l.code) : [],
+      } satisfies SafeOrder));
+      if (safe.length) store.set(orderSummaryKey, safe.slice(0, 30));
+    }
+    localStorage.removeItem(legacyKey);
+  } catch { /* private mode or malformed legacy data */ }
+}
+migrateLegacyOrderData();
+const couponString = (raw: unknown) => String(raw ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean).slice(0, 3).join(',');
 const ICON = (p: string) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
 const I = {
   minus: ICON('<path d="M6 12h12"/>'), plus: ICON('<path d="M12 6v12M6 12h12"/>'), trash: ICON('<path d="M5 7h14M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
@@ -123,8 +159,8 @@ function addToCart(p: Mini, qty = 1, variant = '') {
   setCart(c);
   for (const el of $$('[data-cart-count]')) { el.classList.remove('bump'); void (el as HTMLElement).offsetWidth; el.classList.add('bump'); }
   if (!reduced) navigator.vibrate?.(12);
-  const first = !sessionStorage.getItem('bj_follow');
-  if (first) sessionStorage.setItem('bj_follow', '1');
+  const first = !sessionStore.get('bj_follow', false);
+  if (first) sessionStore.set('bj_follow', true);
   toast(first ? followHtml(`${I.check} Added to bag — <a href="/checkout">Checkout</a>`) : `${I.check} Added to bag · <a href="/checkout">Checkout</a>`, first ? 5200 : 2600);
 }
 function changeQty(code: string, variant: string, delta: number | null) {
@@ -171,7 +207,7 @@ function coPhone(): { phone?: string } {
 document.addEventListener('change', (ev) => { if ((ev.target as HTMLElement).id === 'f-phone' && store.get('bj_coupon', '')) renderCheckoutSummary(); });
 async function priceCart(): Promise<Priced | null> {
   const c = getCart(); if (!c.length) return null;
-  const r = await fetch('/api/cart/price', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: c.map((i) => ({ code: i.code, qty: i.qty, variant: i.variant })), coupon: store.get('bj_coupon', ''), ...coPhone() }) });
+  const r = await fetch('/api/cart/price', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: c.map((i) => ({ code: i.code, qty: i.qty, variant: i.variant })), coupon: couponString(store.get('bj_coupon', '')), ...coPhone() }) });
   if (!r.ok) return null;
   return r.json();
 }
@@ -189,7 +225,7 @@ function summaryHtml(p: Priced, withCoupon = true) {
 }
 document.addEventListener('submit', (ev) => {
   const f = ev.target as HTMLFormElement;
-  if (f.matches('[data-coupon]')) { ev.preventDefault(); store.set('bj_coupon', String(new FormData(f).get('coupon') ?? '').trim().toUpperCase()); renderCartPage(); renderCheckoutSummary(); }
+  if (f.matches('[data-coupon]')) { ev.preventDefault(); store.set('bj_coupon', couponString(new FormData(f).get('coupon'))); renderCartPage(); renderCheckoutSummary(); }
 });
 document.addEventListener('click', (ev) => { if ((ev.target as HTMLElement).closest('[data-coupon-x]')) { store.set('bj_coupon', ''); renderCartPage(); renderCheckoutSummary(); } });
 
@@ -374,10 +410,48 @@ document.addEventListener('click', async (ev) => {
 });
 
 // ---------- checkout ----------
+type PendingOrder = { order_no: string; total: number; message: string; url: string; lines: Priced['items']; cart_key: string; created_at: string };
+const draftKey = 'bj_checkout_draft';
+const getPending = () => sessionStore.get<PendingOrder | null>(pendingKey, null);
+const safeLines = (lines: Priced['items']) => lines.map((l) => ({ code: l.code, name: l.name, variant: l.variant, qty: l.qty, line_total: l.line_total }));
+function saveSafeOrder(o: PendingOrder) {
+  const orders = store.get<SafeOrder[]>(orderSummaryKey, []).filter((x) => x.order_no !== o.order_no);
+  orders.unshift({ order_no: o.order_no, total: o.total, at: o.created_at, lines: safeLines(o.lines), cart_key: o.cart_key, pending: true });
+  store.set(orderSummaryKey, orders.slice(0, 30));
+}
+function summaryParam(o: { order_no: string; total: number; lines: Priced['items'] | SafeOrder['lines'] }) {
+  return encodeURIComponent(JSON.stringify({ order_no: o.order_no, total: o.total, lines: safeLines(o.lines as Priced['items']) }));
+}
+function clearCartIfUnchanged(key: string) {
+  if (cartKey() === key) { setCart([]); store.set('bj_coupon', ''); }
+}
+async function copyText(text: string) {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.append(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok;
+  } catch { return false; }
+}
 const co = $<HTMLFormElement>('[data-checkout]');
 if (co) {
-  const saved = store.get<Record<string, string>>('bj_addr', {});
-  for (const [k, v] of Object.entries(saved)) { const el = co.elements.namedItem(k) as HTMLInputElement | null; if (el && el.type !== 'checkbox' && el.type !== 'radio' && v) el.value = v; }
+  const saved = sessionStore.get<Record<string, string | boolean>>(draftKey, {});
+  for (const [k, v] of Object.entries(saved)) {
+    const el = co.elements.namedItem(k) as HTMLInputElement | HTMLSelectElement | null;
+    if (!el) continue;
+    if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = Boolean(v);
+    else if (el instanceof HTMLInputElement && el.type === 'radio') { if (el.value === v) el.checked = true; }
+    else if (v) el.value = String(v);
+  }
+  const saveDraft = () => {
+    const draft: Record<string, string | boolean> = {};
+    for (const el of $$<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea', co)) {
+      if (!el.name) continue;
+      if (el instanceof HTMLInputElement && el.type === 'checkbox') draft[el.name] = el.checked;
+      else if (el instanceof HTMLInputElement && el.type === 'radio') { if (el.checked) draft[el.name] = el.value; }
+      else draft[el.name] = el.value;
+    }
+    sessionStore.set(draftKey, draft);
+  };
+  co.addEventListener('input', saveDraft); co.addEventListener('change', saveDraft);
   renderCheckoutSummary();
   const pin = co.elements.namedItem('pin') as HTMLInputElement; const hint = $('[data-pin-hint]');
   pin.addEventListener('input', async () => {
@@ -397,23 +471,25 @@ if (co) {
     for (const el of $$<HTMLInputElement>('input, select, textarea', co)) el.closest('.field')?.classList.toggle('err', !el.checkValidity());
     const bad = $$<HTMLInputElement>('input, select, textarea', co).find((el) => !el.checkValidity());
     if (bad) { bad.focus(); bad.scrollIntoView({ block: 'center' }); toast('Please complete the highlighted fields'); return; }
+    const snapshot = getCart(); const snapshotKey = cartKey(snapshot);
+    if (!snapshot.length) { toast('Your bag is empty. Please add an item first.'); return; }
+    const existing = getPending();
+    if (existing && existing.cart_key === snapshotKey) { location.href = `/order/${existing.order_no}?go=1&summary=${summaryParam(existing)}`; return; }
     const fd = new FormData(co); const g = (k: string) => String(fd.get(k) ?? '').trim();
     const body = {
-      items: getCart().map((i) => ({ code: i.code, qty: i.qty, variant: i.variant })), coupon: store.get('bj_coupon', ''),
+      items: snapshot.map((i) => ({ code: i.code, qty: i.qty, variant: i.variant })), coupon: couponString(store.get('bj_coupon', '')), expected_total: lastPriced && cartKey() === snapshotKey ? lastPriced.total : undefined,
       customer: { name: g('name'), phone: g('phone'), alt_phone: g('alt_phone'), email: g('email') },
       address: { line1: g('line1'), line2: g('line2'), landmark: g('landmark'), pin: g('pin'), city: g('city'), state: g('state'), type: g('type') || 'Home', notes: g('notes'), gift_wrap: !!fd.get('gift_wrap'), gift_message: g('gift_message') },
     };
-    store.set('bj_addr', { ...body.customer, ...body.address, gift_wrap: '', gift_message: '', notes: '' });
     const btn = $<HTMLButtonElement>('[data-place]')!; btn.disabled = true; const old = btn.innerHTML; btn.innerHTML = 'Preparing your order…';
     try {
       const r = await fetch('/api/orders', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const j = await r.json();
       if (!r.ok) { toast(esc(j.error || 'Could not place order'), 4500); btn.disabled = false; btn.innerHTML = old; return; }
-      const orders = store.get<unknown[]>('bj_orders', []);
-      orders.unshift({ order_no: j.order_no, total: j.total, at: new Date().toISOString(), message: j.message, url: j.whatsapp_url, lines: lastPriced?.items ?? [] });
-      store.set('bj_orders', orders.slice(0, 30));
-      setCart([]); store.set('bj_coupon', '');
-      location.href = `/order/${j.order_no}?go=1`;
+      const pricedLines = lastPriced && cartKey() === snapshotKey ? lastPriced.items : snapshot.map((i) => ({ ...i, line_total: i.price * i.qty }));
+      const pending: PendingOrder = { order_no: j.order_no, total: Number(j.total) || lastPriced?.total || 0, message: String(j.message || ''), url: String(j.whatsapp_url || ''), lines: pricedLines, cart_key: snapshotKey, created_at: new Date().toISOString() };
+      sessionStore.set(pendingKey, pending); saveSafeOrder(pending); sessionStore.remove(draftKey);
+      location.href = `/order/${j.order_no}?go=1&summary=${summaryParam(pending)}`;
     } catch { toast('Network problem — please try again.'); btn.disabled = false; btn.innerHTML = old; }
   });
 }
@@ -422,17 +498,29 @@ if (co) {
 const succ = $('[data-success]');
 if (succ) {
   const no = succ.dataset.success!;
-  const o = store.get<{ order_no: string; total: number; message: string; url: string; lines: Priced['items'] }[]>('bj_orders', []).find((x) => x.order_no === no);
+  const params = new URLSearchParams(location.search);
+  const pending = getPending();
+  let o: PendingOrder | null = pending?.order_no === no ? pending : null;
+  if (!o) {
+    try {
+      const raw = params.get('summary'); const parsed = raw ? JSON.parse(decodeURIComponent(raw)) as { order_no: string; total: number; lines: SafeOrder['lines'] } : null;
+      if (parsed?.order_no === no) o = { ...parsed, message: '', url: '', cart_key: '', created_at: new Date().toISOString(), lines: parsed.lines as Priced['items'] };
+    } catch { /* malformed or absent safe fallback */ }
+  }
+  const safe = store.get<SafeOrder[]>(orderSummaryKey, []).find((x) => x.order_no === no);
+  if (!o && safe) o = { order_no: no, total: safe.total, message: '', url: '', cart_key: '', created_at: safe.at, lines: safe.lines as Priced['items'] };
   const wa = $<HTMLAnchorElement>('[data-wa-again]');
   if (o) {
-    if (wa) wa.href = o.url;
+    if (wa && o.url) wa.href = o.url;
     const sum = $('[data-order-summary]');
     if (sum && o.lines.length) sum.innerHTML = `<h2 class="h3">Your order</h2>${o.lines.map((l) => `<div class="sum-row"><span>${esc(l.name)} × ${l.qty}${l.variant ? ` <small>(${esc(l.variant)})</small>` : ''}</span><span>${inr(l.line_total)}</span></div>`).join('')}<div class="sum-row total"><span>Total</span><strong>${inr(o.total)}</strong></div>`;
-    $('[data-copy-msg]')?.addEventListener('click', () => navigator.clipboard?.writeText(o.message).then(() => toast(`${I.check} Order message copied — paste it in WhatsApp`)));
-    if (new URLSearchParams(location.search).get('go') === '1') { history.replaceState(null, '', location.pathname); setTimeout(() => { location.href = o.url; }, 900); }
+    if (o.message) $('[data-copy-msg]')?.addEventListener('click', async () => { if (await copyText(o!.message)) { clearCartIfUnchanged(o!.cart_key); toast(`${I.check} Order message copied — paste it in WhatsApp`); } else toast('Could not copy the message. Please use Open WhatsApp.'); });
+    if (wa && o.url) wa.addEventListener('click', () => clearCartIfUnchanged(o!.cart_key));
+    if (params.get('go') === '1' && o.url) { clearCartIfUnchanged(o.cart_key); history.replaceState(null, '', location.pathname); setTimeout(() => { location.href = o!.url; }, 900); }
+    else if (params.get('go') === '1') history.replaceState(null, '', `${location.pathname}?summary=${summaryParam(o)}`);
   } else {
     if (wa) wa.href = `https://wa.me/${BJ.wa}?text=${encodeURIComponent(`Hi! My order ID is ${no}.`)}`;
-    $('[data-copy-msg]')?.addEventListener('click', () => navigator.clipboard?.writeText(`Order ${no}`).then(() => toast('Order ID copied')));
+    $('[data-copy-msg]')?.addEventListener('click', async () => { if (await copyText(`Order ${no}`)) toast('Order ID copied — please paste it in WhatsApp'); });
   }
 }
 
@@ -440,7 +528,7 @@ if (succ) {
 const tr = $('[data-track]');
 if (tr) {
   tr.innerHTML = `<form class="track-form" data-track-form><input name="no" placeholder="LJ-YYMMDD-1234" required pattern="LJ-[0-9]{6}-[0-9]{4}" autocapitalize="characters" aria-label="Order ID"><input name="phone" placeholder="10-digit mobile" pattern="[6-9][0-9]{9}" inputmode="tel" autocomplete="tel" aria-label="Phone used at checkout"><button class="btn" type="submit">Track</button></form><div data-track-out></div>`;
-  const last = store.get<{ order_no: string }[]>('bj_orders', [])[0]; if (last) ($('input', tr) as HTMLInputElement).value = last.order_no;
+  const last = store.get<SafeOrder[]>(orderSummaryKey, [])[0]; if (last) ($('input', tr) as HTMLInputElement).value = last.order_no;
   $('[data-track-form]')!.addEventListener('submit', async (ev) => {
     ev.preventDefault(); const fd = new FormData(ev.target as HTMLFormElement); const no = String(fd.get('no')).trim().toUpperCase(); const phone = String(fd.get('phone') ?? '').replace(/\D/g, ''); const out = $('[data-track-out]')!;
     const r = await fetch('/api/orders/track', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ order_no: no, ...(phone ? { phone } : {}) }) });
@@ -451,7 +539,7 @@ if (tr) {
 }
 const acc = $('[data-account]');
 if (acc) {
-  const orders = store.get<{ order_no: string; total: number; at: string }[]>('bj_orders', []);
+  const orders = store.get<SafeOrder[]>(orderSummaryKey, []);
   acc.innerHTML = `<div class="acc-grid">
     <section class="co-sec"><h2 class="h3">Orders on this device</h2>${orders.length ? `<ul class="order-list">${orders.map((o) => `<li><a href="/track"><strong>${esc(o.order_no)}</strong><span>${new Date(o.at).toLocaleDateString('en-IN')} · ${inr(o.total)}</span></a></li>`).join('')}</ul>` : '<p>No orders yet.</p>'}<a class="btn btn-ghost" href="/track">Track an order</a></section>
     <section class="co-sec"><h2 class="h3">Saved</h2><p>${getWish().length} designs in your wishlist.</p><a class="btn btn-ghost" href="/wishlist">Open wishlist</a></section>
@@ -476,7 +564,7 @@ if (pop && !/^\/(checkout|order)/.test(location.pathname)) {
   pop.addEventListener('click', (ev) => { if (ev.target === pop) pop.close(); });
 }
 const fl = $('[data-float]');
-if (fl) { if (sessionStorage.getItem('bj_float_x')) fl.remove(); else { setTimeout(() => fl.classList.add('show'), 2500); $('[data-float-close]', fl)?.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); fl.remove(); sessionStorage.setItem('bj_float_x', '1'); }); } }
+if (fl) { if (sessionStore.get('bj_float_x', false)) fl.remove(); else { setTimeout(() => fl.classList.add('show'), 2500); $('[data-float-close]', fl)?.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); fl.remove(); sessionStore.set('bj_float_x', true); }); } }
 
 console.log('%cLavindia Jewellery', 'font:600 20px Georgia;color:#B0126F', '\n© All rights reserved. Design, images and code are proprietary. Developed by Syed.');
 

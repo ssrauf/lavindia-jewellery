@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+- P4: reprice from live SQL; validate variants, aggregate inventory and stacked coupons; atomically create pending orders with coupon claims. Paid/cancelled transitions guard stock. The full address message remains copyable and no longer persists in guest localStorage.
+
 - P3 follow-up: fix the footer wordmark contrast found by the real browser audit. A catalogue over the memory bound now probes one id and remembers the SQL fallback for 30 seconds instead of repeatedly loading 2,001 full product records. No change to checkout or production data.
 
 - P3: bounded typo-tolerant search and more filters, explicit demo labels, verified-only social links, safer mobile navigation, keyboard focus and contrast, plus four-viewport local browser checks.
