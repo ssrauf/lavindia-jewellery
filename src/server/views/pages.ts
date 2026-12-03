@@ -217,6 +217,13 @@ export function checkout(s: Settings, states: string[]) {
         <label class="f-check"><input type="checkbox" name="gift_wrap" data-gift-toggle><span>${icon('gift')} Add gift wrap & a note</span></label>
         <div class="field" data-gift-msg hidden><label for="f-gm">Gift message</label><textarea id="f-gm" name="gift_message" rows="2" maxlength="200"></textarea></div>
       </section>
+      <section class="co-sec profile-options" data-profile-options>
+        <h2 class="h3">Optional account benefits</h2>
+        <p class="hint">Guest checkout always works. If you are signed in, you can use or save this address on the server for a future visit.</p>
+        <label class="f-check"><input type="checkbox" name="use_saved_address" data-profile-use><span>Use my saved address</span></label>
+        <label class="f-check"><input type="checkbox" name="save_address" data-profile-save><span>Save this address to my account</span></label>
+        <p class="hint" data-profile-note>Sign in from Account to use these options.</p>
+      </section>
       <section class="co-sec pay-box"><h2 class="h3">Payment</h2><p><strong>UPI via WhatsApp.</strong> After you tap the button, WhatsApp opens with your order request. Review it and press send — we'll reply with payment instructions and check availability. Pay by UPI only after we reply.</p></section>
       <div class="sticky-buy co-submit"><button class="btn btn-lg btn-wa btn-block" type="submit" data-place><svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22a10 10 0 1 0 2-20Z"/></svg> Prepare WhatsApp order · <span data-co-total>—</span></button></div>
     </form>

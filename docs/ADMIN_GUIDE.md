@@ -15,7 +15,7 @@ Everything you save shows on the live site within a few seconds. You never need 
 | Change homepage banners | **Banners** | See the sizes below. You can schedule start and end dates. |
 | Run a sale / coupon | **Coupons** | Percent or flat amount, minimum cart, maximum discount, categories, dates, usage limit, first order only. |
 | Change floating text / announcement | **Settings → Contact & shipping** | The top announcement bar and floating promo text. |
-| Festival look (Diwali, Eid…) | **Settings → Contact & shipping → Festival theme** | Changes accents across the whole storefront. |
+| Festival look (Diwali, Akshaya Tritiya or wedding season) | **Settings → Contact & shipping → Festival theme** | Changes accents across the whole storefront. |
 | Social links | **Settings → Social** | Add Instagram, Facebook, YouTube, Pinterest or any other link. The icons update everywhere. |
 | WhatsApp number / UPI | **Settings → WhatsApp & payments** | Number with country code (918520873829), UPI ID, payee name and QR image. |
 | About page, testimonials, homepage sections | **Settings → About & home** | Turn homepage sections on or off, rename them and reorder them. |
@@ -40,8 +40,16 @@ Each product gets a random 5-digit code (`JW-` + 5 digits). Customers can search
 The code appears in every WhatsApp order message, so you always know exactly which design was ordered.
 
 ## Demo products
-The 151 demo products are flagged as demo. When your real catalogue is ready, go to Products, select them and **Delete** (or move them to Draft).
+The 151 demo products are flagged as demo. When your real catalogue is ready, go to Products, use **Delete demo products** and read the confirmation. It affects all demo rows, not just the current page. Real products are not included. Use **Move to draft** to hide selected designs instead.
 
 ## Password
 Your password is stored only as a secure hash. To change it, run `node scripts/hash-password.mjs 'new-password'` and paste the output into
 Cloudflare → Pages → lavindia-jewellery → Settings → Variables → `ADMIN_PASSWORD_HASH`.
+
+## Import, publish and undo
+
+Open **Import / Export**, download the template and keep its header. Leave `code` blank for a new design; enter an existing `JW-#####` code only when you intend to update that design. Use an actual category name. Upload up to **12 rows per file** on the free plan. Preview and fix every error before confirming. After confirming, search for a generated code and check it on the storefront. Export a backup in JSON before a large catalogue change; CSV and XLSX are available for spreadsheet users.
+
+**Banners:** preview the desktop and mobile safe zones before publishing; keep critical text away from the cropped edges. **Pages:** use **Save draft** to keep policy text private, **Load draft** to continue editing, and **Publish page** to make the text public. In **Admin users & Audit**, an owner can revert supported settings or policy-page updates while the saved version still matches. This does not undo orders or stock changes.
+
+**Orders:** Pending means a request, not a payment. Confirm money is present in your bank or UPI app before choosing Paid; a screenshot alone is not proof. Packed, Shipped and Delivered follow in order. Add tracking and notes, print a shipping label, or export filtered orders. Those exports contain customer details: store them privately.

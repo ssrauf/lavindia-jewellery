@@ -9,7 +9,8 @@ import type { Env } from './lib/util';
 import { e, normalizeCodeQuery } from './lib/util';
 import { getSettings, getCategories, getActiveBanners, type Settings, type Category, type Product } from './lib/data';
 import { readCatalog, readCategories, readProduct, readRelated } from './lib/catalog-read';
-import { securityHeaders, isSuspiciousClient } from './lib/security';
+import { merchantLogin } from './views/merchant-login';
+import { securityHeaders, isSuspiciousClient, readSession } from './lib/security';
 import { publicApi, STATES } from './routes/public';
 import { adminApi } from './routes/admin';
 import { layout, type PageMeta } from './views/layout';
@@ -59,10 +60,14 @@ app.get('/media/:id{[A-Za-z0-9_-]{6,40}}', async (c) => {
 app.get('/admin', (c) => c.redirect('/admin/', 301));
 app.get('/admin/*', async (c) => {
   const url = new URL(c.req.url);
-  if (/\.[a-z0-9]{2,5}$/i.test(url.pathname)) {
-    const r = await c.env.ASSETS.fetch(c.req.raw);
-    if (r.status !== 404) return withHeaders(r, { 'cache-control': url.pathname.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=300' });
+  const asset = /\.[a-z0-9]{2,5}$/i.test(url.pathname) || url.pathname.startsWith('/admin/assets/');
+  const session = await readSession(c, 'admin');
+  if (!session) {
+    if (asset) return new Response('Sign in required', {status: 401, headers: {'Cache-Control':'private, no-store'}});
+    const settings = await getSettings(c.env.DB);
+    return new Response(merchantLogin(settings.brand_name, settings.google_client_id), {headers: {'Content-Type':'text/html; charset=utf-8', 'Cache-Control':'private, no-store'}});
   }
+  if (asset) return withHeaders(await c.env.ASSETS.fetch(c.req.raw), { 'cache-control': 'private, no-store' });
   const idx = await c.env.ASSETS.fetch(new Request(new URL('/admin/index.html', url.origin)));
   const res = new Response(idx.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   return res;

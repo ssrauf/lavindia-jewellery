@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+- P5: real, session-gated merchant app; product bulk tools and demo cleanup, CSV/XLSX/JSON imports/exports with dry run, banner preview and scheduling, orders/labels, audit and guarded reversion, private policy drafts, optional signed-in customer profiles. Scoped lint/format and two additive migrations. No production deployment.
+
 - P4: reprice from live SQL; validate variants, aggregate inventory and stacked coupons; atomically create pending orders with coupon claims. Paid/cancelled transitions guard stock. The full address message remains copyable and no longer persists in guest localStorage.
 
 - P3 follow-up: fix the footer wordmark contrast found by the real browser audit. A catalogue over the memory bound now probes one id and remembers the SQL fallback for 30 seconds instead of repeatedly loading 2,001 full product records. No change to checkout or production data.

@@ -26,7 +26,7 @@ Founder & CEO: **Bhavana** · Since 2020 · WhatsApp orders: **+91 85208 73829**
 ```bash
 npm ci && npm ci --prefix apps/admin
 cp .dev.vars.example .dev.vars   # local owner only; never commit .dev.vars
-npx --no-install wrangler d1 execute bhavana-db --local --file db/migrations/0001_init.sql
+for f in db/migrations/*.sql; do npx --no-install wrangler d1 execute bhavana-db --local --file "$f" || exit 1; done
 # Optional: seed a NEW, disposable LOCAL database only; never reseed live customer data.
 npx --no-install wrangler d1 execute bhavana-db --local --file db/seed.sql
 npm run typecheck && npm run build && npm test

@@ -10,6 +10,18 @@ Run the migration against the local D1 instance used by Pages dev:
 npx wrangler d1 execute bhavana-db --local --file db/migrations/0001_init.sql
 ```
 
+For the optional customer identity benefits (saved address and server-synced
+wishlist codes), apply the idempotent follow-up migration to the disposable
+local database as well:
+
+```bash
+npx wrangler d1 execute bhavana-db --local --file db/migrations/0002_customer_profile.sql
+```
+
+This task does not apply the migration to a remote or production database.
+Review and run any remote migration separately, only after verifying the
+intended Wrangler account and database binding.
+
 For a disposable development catalogue only, seed that local database explicitly:
 
 ```bash
@@ -44,3 +56,5 @@ The schema creates the `admins` table. On an authenticated admin login attempt, 
 ## P1/P2 boundary
 
 P1 establishes explicit schema setup, static Pages routing, and safe empty/unavailable-D1 behavior. P2 should add a reviewed repeatable migration/import workflow, backups and restore drills, and deployment checks that verify the intended remote database before applying changes.
+
+Private policy drafts also require `db/migrations/0003_page_drafts.sql`. Apply each migration in numerical order on a new database. For existing stores, back up first and apply only outstanding migrations; never reapply the demo seed. These two optional schema additions do not copy existing guest addresses or orders.

@@ -45,7 +45,7 @@ export async function verifyGoogleToken(credential: string, clientId: string): P
   const t = (await res.json()) as Record<string, string>;
   if (t.aud !== clientId) return null;
   if (!['accounts.google.com', 'https://accounts.google.com'].includes(t.iss)) return null;
-  if (Number(t.exp) * 1000 < Date.now()) return null;
+  if (!Number.isFinite(Number(t.exp)) || Number(t.exp) * 1000 <= Date.now() || typeof t.email !== 'string' || t.email.length > 120) return null;
   if (t.email_verified !== 'true' && (t.email_verified as unknown) !== true) return null;
   return { email: t.email.toLowerCase(), name: t.name ?? '', picture: t.picture ?? '' };
 }

@@ -1,0 +1,97 @@
+@font-face {
+  font-family: Jost;
+  src: url("/fonts/jost-400.woff2") format("woff2");
+  font-display: swap;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  color: #3a0f2e;
+  background: #fdf4f9;
+  font:
+    1rem/1.5 Jost,
+    system-ui,
+    sans-serif;
+  padding: 20px;
+}
+.card {
+  width: min(100%, 430px);
+  padding: clamp(24px, 5vw, 42px);
+  border-radius: 20px;
+  border: 1px solid #e5cbdc;
+  background: #fff;
+  box-shadow: 0 14px 55px #52203e10;
+}
+.back,
+.eyebrow {
+  display: block;
+}
+.back {
+  color: #8e175f;
+  margin-bottom: 34px;
+}
+.eyebrow {
+  text-transform: uppercase;
+  color: #71465f;
+  font-size: 0.75rem;
+  letter-spacing: 0.12em;
+}
+h1 {
+  font:
+    2.4rem/1.15 Georgia,
+    serif;
+  margin: 0.5rem 0;
+}
+.card p {
+  margin: 0 0 1.35rem;
+}
+label {
+  display: grid;
+  gap: 5px;
+  margin-top: 14px;
+  font-weight: 600;
+}
+input,
+button {
+  width: 100%;
+  min-height: 46px;
+  font: inherit;
+  border-radius: 10px;
+  padding: 9px 13px;
+}
+input {
+  border: 1px solid #947587;
+  background: white;
+  color: #3a0f2e;
+}
+button {
+  margin-top: 20px;
+  background: #a81168;
+  color: white;
+  border: 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.7;
+}
+button:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 3px solid #951562;
+  outline-offset: 3px;
+}
+.notice:not(:empty),
+#google {
+  margin-top: 15px;
+}
+small {
+  display: block;
+  margin-top: 18px;
+  color: #68445c;
+}

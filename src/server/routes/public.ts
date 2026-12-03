@@ -3,6 +3,7 @@
  * © Lavindia Jewellery. All rights reserved. Developed by Syed.
  */
 import { Hono } from 'hono';
+import { customerProfileApi } from './customer-profile';
 import { z } from 'zod';
 import type { Env } from '../lib/util';
 import { normalizeCodeQuery, randomCodeDigits } from '../lib/util';
@@ -325,5 +326,7 @@ publicApi.get('/auth/me', async (c) => {
 });
 
 publicApi.post('/auth/logout', async (c) => { await destroySession(c, 'customer'); return c.json({ ok: true }); });
+
+publicApi.route('/', customerProfileApi);
 
 publicApi.all('*', (c) => c.json({ error: 'Not found' }, 404));

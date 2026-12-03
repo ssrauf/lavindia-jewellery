@@ -4,6 +4,8 @@
  */
 type Item = { code: string; name: string; price: number; mrp: number; image: string; slug: string; variant: string; qty: number };
 type Mini = Omit<Item, 'variant' | 'qty'>;
+type SavedAddress = { line1: string; line2: string; landmark: string; pin: string; city: string; state: string; type: 'Home' | 'Work' };
+type CustomerProfile = { user: { email: string; name: string; picture: string }; csrf: string; address: SavedAddress | null; wishlist: Mini[] };
 declare global { interface Window { __BJ: { wa: string; brand: string; freeOver: number; flat: number; social: Record<string, string>; gcid: string }; google?: any } }
 
 const BJ: Window['__BJ'] = JSON.parse(document.getElementById('bj-cfg')?.textContent || '{}');
@@ -353,13 +355,71 @@ if (!reduced && 'IntersectionObserver' in window) {
 
 // ---------- wishlist ----------
 type WishEntry = Mini;
-const getWish = () => store.get<WishEntry[]>('bj_wish', []);
+let accountWishlist: WishEntry[] | undefined;
+const getWish = () => accountWishlist ?? store.get<WishEntry[]>('bj_wish', []);
+let customerProfile: CustomerProfile | null | undefined;
+let customerProfileRequest: Promise<CustomerProfile | null> | null = null;
+function normalizeProfile(value: any): CustomerProfile | null {
+  if (!value?.user || typeof value.csrf !== 'string' || !value.csrf) return null;
+  const wishlist = Array.isArray(value.wishlist) ? value.wishlist.filter((p: any) => p && /^JW-\d{5}$/.test(String(p.code)) && typeof p.slug === 'string' && typeof p.name === 'string').slice(0, 100).map((p: any) => ({
+    code: String(p.code), name: String(p.name).slice(0, 140), price: Number(p.price) || 0, mrp: Number(p.mrp) || 0, image: String(p.image || ''), slug: String(p.slug).slice(0, 120),
+  })) : [];
+  const a = value.address;
+  const address: SavedAddress | null = a && typeof a === 'object' && /^(Home|Work)$/.test(String(a.type)) ? {
+    line1: String(a.line1 || ''), line2: String(a.line2 || ''), landmark: String(a.landmark || ''), pin: String(a.pin || ''), city: String(a.city || ''), state: String(a.state || ''), type: a.type,
+  } : null;
+  return { user: { email: String(value.user.email || ''), name: String(value.user.name || ''), picture: String(value.user.picture || '') }, csrf: value.csrf, address, wishlist };
+}
+function setProfileWishlist(items: Mini[]) {
+  accountWishlist = items.slice(0, 100);
+  syncWishButtons(); updateCounts(); renderWishPage();
+}
+async function loadCustomerProfile(force = false): Promise<CustomerProfile | null> {
+  if (!force && customerProfile !== undefined) return customerProfile;
+  if (!force && customerProfileRequest) return customerProfileRequest;
+  customerProfileRequest = (async () => {
+    try {
+      const r = await fetch('/api/profile', { credentials: 'include', headers: { accept: 'application/json' } });
+      if (!r.ok) { customerProfile = null; accountWishlist = undefined; syncWishButtons(); updateCounts(); renderWishPage(); return null; }
+      const profile = normalizeProfile(await r.json());
+      customerProfile = profile;
+      if (profile) setProfileWishlist(profile.wishlist);
+      return profile;
+    } catch { customerProfile = null; accountWishlist = undefined; syncWishButtons(); updateCounts(); renderWishPage(); return null; }
+    finally { customerProfileRequest = null; }
+  })();
+  return customerProfileRequest;
+}
+async function updateCustomerProfile(patch: { address?: SavedAddress | null; wishlist_codes?: string[] }): Promise<CustomerProfile | null> {
+  const profile = await loadCustomerProfile();
+  if (!profile) return null;
+  try {
+    const r = await fetch('/api/profile', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', 'x-csrf-token': profile.csrf }, body: JSON.stringify(patch) });
+    if (r.status === 401) { customerProfile = null; return null; }
+    if (!r.ok) return null;
+    const next = normalizeProfile(await r.json());
+    customerProfile = next;
+    if (next) setProfileWishlist(next.wishlist);
+    return next;
+  } catch { return null; }
+}
+function clearCustomerProfile() {
+  customerProfile = undefined; customerProfileRequest = null;
+  // A signed-out browser must not show the previous account's wishlist to a
+  // later account or guest. Guest-only public metadata remains independent.
+  accountWishlist = undefined; syncWishButtons(); updateCounts(); renderWishPage();
+}
 function syncWishButtons() { const codes = new Set(getWish().map((w) => w.code)); for (const b of $$('[data-wish]')) { const on = codes.has(b.dataset.wish!); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } }
-function toggleWish(code: string, data: Mini | null) {
+async function toggleWish(code: string, data: Mini | null) {
+  const profile = customerProfile === undefined ? await loadCustomerProfile() : customerProfile;
   let w = getWish();
   if (w.some((x) => x.code === code)) { w = w.filter((x) => x.code !== code); toast('Removed from wishlist'); }
   else if (data) { w.unshift(data); toast(`${I.check} Saved to wishlist · <a href="/wishlist">View</a>`); if (!reduced) navigator.vibrate?.(10); }
-  store.set('bj_wish', w.slice(0, 100)); syncWishButtons(); updateCounts(); renderWishPage();
+  w = w.slice(0, 100); if (!profile) store.set('bj_wish', w); syncWishButtons(); updateCounts(); renderWishPage();
+  if (profile) {
+    const synced = await updateCustomerProfile({ wishlist_codes: w.map((item) => item.code) });
+    if (!synced) toast('Saved here, but account sync needs a refresh.', 4200);
+  }
 }
 function miniCard(p: Mini, opts: { wish?: boolean } = {}) {
   return `<article class="card" data-product="${esc(JSON.stringify(p))}"><a class="card-media" href="/p/${esc(p.slug)}"><img class="img-a" src="${esc(p.image)}" alt="${esc(p.name)}" width="480" height="480" loading="lazy"></a>${opts.wish ? `<button class="wish on" type="button" data-wish="${esc(p.code)}" aria-label="Remove from wishlist" aria-pressed="true">${ICON('<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/>')}</button>` : ''}<div class="card-body"><p class="card-cat"><span class="code">${esc(p.code)}</span></p><h3 class="card-title"><a href="/p/${esc(p.slug)}">${esc(p.name)}</a></h3><div class="price"><span class="now">${inr(p.price)}</span>${p.mrp > p.price ? `<s>${inr(p.mrp)}</s>` : ''}</div><a class="btn btn-soft btn-block" href="/p/${esc(p.slug)}">View</a></div></article>`;
@@ -410,9 +470,22 @@ document.addEventListener('click', async (ev) => {
 });
 
 // ---------- checkout ----------
-type PendingOrder = { order_no: string; total: number; message: string; url: string; lines: Priced['items']; cart_key: string; created_at: string };
+type PendingOrder = { order_no: string; total: number; lines: Priced['items']; cart_key: string; created_at: string };
 const draftKey = 'bj_checkout_draft';
-const getPending = () => sessionStore.get<PendingOrder | null>(pendingKey, null);
+function getPending(): PendingOrder | null {
+  const old = sessionStore.get<Partial<PendingOrder> & { message?: unknown; url?: unknown } | null>(pendingKey, null);
+  if (!old || typeof old.order_no !== 'string') { sessionStore.remove(pendingKey); return null; }
+  const safe: PendingOrder = {
+    order_no: old.order_no,
+    total: Number(old.total) || 0,
+    lines: Array.isArray(old.lines) ? old.lines as Priced['items'] : [],
+    cart_key: typeof old.cart_key === 'string' ? old.cart_key : '',
+    created_at: typeof old.created_at === 'string' ? old.created_at : new Date().toISOString(),
+  };
+  // Rewrite legacy objects immediately; message/url are intentionally dropped.
+  sessionStore.set(pendingKey, safe);
+  return safe;
+}
 const safeLines = (lines: Priced['items']) => lines.map((l) => ({ code: l.code, name: l.name, variant: l.variant, qty: l.qty, line_total: l.line_total }));
 function saveSafeOrder(o: PendingOrder) {
   const orders = store.get<SafeOrder[]>(orderSummaryKey, []).filter((x) => x.order_no !== o.order_no);
@@ -433,26 +506,37 @@ async function copyText(text: string) {
 }
 const co = $<HTMLFormElement>('[data-checkout]');
 if (co) {
-  const saved = sessionStore.get<Record<string, string | boolean>>(draftKey, {});
-  for (const [k, v] of Object.entries(saved)) {
-    const el = co.elements.namedItem(k) as HTMLInputElement | HTMLSelectElement | null;
-    if (!el) continue;
-    if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = Boolean(v);
-    else if (el instanceof HTMLInputElement && el.type === 'radio') { if (el.value === v) el.checked = true; }
-    else if (v) el.value = String(v);
-  }
-  const saveDraft = () => {
-    const draft: Record<string, string | boolean> = {};
-    for (const el of $$<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea', co)) {
-      if (!el.name) continue;
-      if (el instanceof HTMLInputElement && el.type === 'checkbox') draft[el.name] = el.checked;
-      else if (el instanceof HTMLInputElement && el.type === 'radio') { if (el.checked) draft[el.name] = el.value; }
-      else draft[el.name] = el.value;
-    }
-    sessionStore.set(draftKey, draft);
-  };
-  co.addEventListener('input', saveDraft); co.addEventListener('change', saveDraft);
+  // Older builds saved the entire checkout form in sessionStorage. Remove that
+  // legacy blob and never persist contact/address fields in the browser.
+  sessionStore.remove(draftKey);
   renderCheckoutSummary();
+  const profileUse = $<HTMLInputElement>('[data-profile-use]', co);
+  const profileSave = $<HTMLInputElement>('[data-profile-save]', co);
+  const profileNote = $('[data-profile-note]', co);
+  const fillSavedAddress = (address: SavedAddress) => {
+    for (const [name, value] of Object.entries(address)) {
+      if (name === 'type') { const radio = $<HTMLInputElement>(`input[name="type"][value="${value}"]`, co); if (radio) radio.checked = true; }
+      else { const input = co.elements.namedItem(name) as HTMLInputElement | null; if (input) input.value = value; }
+    }
+  };
+  const requireProfileForOption = async (input: HTMLInputElement) => {
+    if (!input.checked) return null;
+    const profile = await loadCustomerProfile();
+    if (!profile) {
+      input.checked = false;
+      if (profileNote) profileNote.textContent = 'Sign in from Account to use these options. Guest checkout is unchanged.';
+      toast('Sign in from Account before using saved address options.');
+      return null;
+    }
+    if (profileNote) profileNote.textContent = profile.address ? 'Your account is ready for saved address benefits.' : 'Your address will be saved only when you choose Save this address.';
+    return profile;
+  };
+  profileUse?.addEventListener('change', async () => {
+    const profile = await requireProfileForOption(profileUse);
+    if (profileUse.checked && profile?.address) fillSavedAddress(profile.address);
+    else if (profileUse.checked && profileNote) profileNote.textContent = 'No saved address yet — complete the form, then choose Save this address.';
+  });
+  profileSave?.addEventListener('change', () => { void requireProfileForOption(profileSave); });
   const pin = co.elements.namedItem('pin') as HTMLInputElement; const hint = $('[data-pin-hint]');
   pin.addEventListener('input', async () => {
     pin.value = pin.value.replace(/\D/g, '').slice(0, 6);
@@ -486,9 +570,18 @@ if (co) {
       const r = await fetch('/api/orders', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const j = await r.json();
       if (!r.ok) { toast(esc(j.error || 'Could not place order'), 4500); btn.disabled = false; btn.innerHTML = old; return; }
+      if (fd.get('save_address')) {
+        const profile = await loadCustomerProfile();
+        if (profile) await updateCustomerProfile({ address: { line1: body.address.line1, line2: body.address.line2, landmark: body.address.landmark, pin: body.address.pin, city: body.address.city, state: body.address.state, type: body.address.type as 'Home' | 'Work' } });
+      }
       const pricedLines = lastPriced && cartKey() === snapshotKey ? lastPriced.items : snapshot.map((i) => ({ ...i, line_total: i.price * i.qty }));
-      const pending: PendingOrder = { order_no: j.order_no, total: Number(j.total) || lastPriced?.total || 0, message: String(j.message || ''), url: String(j.whatsapp_url || ''), lines: pricedLines, cart_key: snapshotKey, created_at: new Date().toISOString() };
+      // Never persist j.message or j.whatsapp_url: both contain checkout PII.
+      // Open the server-built handoff immediately when a popup is permitted;
+      // the safe summary remains available on the success page as a fallback.
+      const pending: PendingOrder = { order_no: j.order_no, total: Number(j.total) || lastPriced?.total || 0, lines: pricedLines, cart_key: snapshotKey, created_at: new Date().toISOString() };
       sessionStore.set(pendingKey, pending); saveSafeOrder(pending); sessionStore.remove(draftKey);
+      const waHandoff = typeof j.whatsapp_url === 'string' && /^https:\/\/wa\.me\//.test(j.whatsapp_url) ? window.open('', '_blank', 'noopener,noreferrer') : null;
+      if (waHandoff) waHandoff.location.href = j.whatsapp_url;
       location.href = `/order/${j.order_no}?go=1&summary=${summaryParam(pending)}`;
     } catch { toast('Network problem — please try again.'); btn.disabled = false; btn.innerHTML = old; }
   });
@@ -504,20 +597,19 @@ if (succ) {
   if (!o) {
     try {
       const raw = params.get('summary'); const parsed = raw ? JSON.parse(decodeURIComponent(raw)) as { order_no: string; total: number; lines: SafeOrder['lines'] } : null;
-      if (parsed?.order_no === no) o = { ...parsed, message: '', url: '', cart_key: '', created_at: new Date().toISOString(), lines: parsed.lines as Priced['items'] };
+      if (parsed?.order_no === no) o = { ...parsed, cart_key: '', created_at: new Date().toISOString(), lines: parsed.lines as Priced['items'] };
     } catch { /* malformed or absent safe fallback */ }
   }
   const safe = store.get<SafeOrder[]>(orderSummaryKey, []).find((x) => x.order_no === no);
-  if (!o && safe) o = { order_no: no, total: safe.total, message: '', url: '', cart_key: '', created_at: safe.at, lines: safe.lines as Priced['items'] };
+  if (!o && safe) o = { order_no: no, total: safe.total, cart_key: '', created_at: safe.at, lines: safe.lines as Priced['items'] };
   const wa = $<HTMLAnchorElement>('[data-wa-again]');
   if (o) {
-    if (wa && o.url) wa.href = o.url;
+    if (wa) wa.href = `https://wa.me/${BJ.wa}?text=${encodeURIComponent(`Hi! My order ID is ${no}.`)}`;
     const sum = $('[data-order-summary]');
     if (sum && o.lines.length) sum.innerHTML = `<h2 class="h3">Your order</h2>${o.lines.map((l) => `<div class="sum-row"><span>${esc(l.name)} × ${l.qty}${l.variant ? ` <small>(${esc(l.variant)})</small>` : ''}</span><span>${inr(l.line_total)}</span></div>`).join('')}<div class="sum-row total"><span>Total</span><strong>${inr(o.total)}</strong></div>`;
-    if (o.message) $('[data-copy-msg]')?.addEventListener('click', async () => { if (await copyText(o!.message)) { clearCartIfUnchanged(o!.cart_key); toast(`${I.check} Order message copied — paste it in WhatsApp`); } else toast('Could not copy the message. Please use Open WhatsApp.'); });
-    if (wa && o.url) wa.addEventListener('click', () => clearCartIfUnchanged(o!.cart_key));
-    if (params.get('go') === '1' && o.url) { clearCartIfUnchanged(o.cart_key); history.replaceState(null, '', location.pathname); setTimeout(() => { location.href = o!.url; }, 900); }
-    else if (params.get('go') === '1') history.replaceState(null, '', `${location.pathname}?summary=${summaryParam(o)}`);
+    $('[data-copy-msg]')?.addEventListener('click', async () => { if (await copyText(`Order ${no}`)) { clearCartIfUnchanged(o!.cart_key); toast('Order ID copied — please paste it in WhatsApp'); } });
+    if (wa) wa.addEventListener('click', () => clearCartIfUnchanged(o!.cart_key));
+    if (params.get('go') === '1') history.replaceState(null, '', `${location.pathname}?summary=${summaryParam(o)}`);
   } else {
     if (wa) wa.href = `https://wa.me/${BJ.wa}?text=${encodeURIComponent(`Hi! My order ID is ${no}.`)}`;
     $('[data-copy-msg]')?.addEventListener('click', async () => { if (await copyText(`Order ${no}`)) toast('Order ID copied — please paste it in WhatsApp'); });
@@ -543,17 +635,43 @@ if (acc) {
   acc.innerHTML = `<div class="acc-grid">
     <section class="co-sec"><h2 class="h3">Orders on this device</h2>${orders.length ? `<ul class="order-list">${orders.map((o) => `<li><a href="/track"><strong>${esc(o.order_no)}</strong><span>${new Date(o.at).toLocaleDateString('en-IN')} · ${inr(o.total)}</span></a></li>`).join('')}</ul>` : '<p>No orders yet.</p>'}<a class="btn btn-ghost" href="/track">Track an order</a></section>
     <section class="co-sec"><h2 class="h3">Saved</h2><p>${getWish().length} designs in your wishlist.</p><a class="btn btn-ghost" href="/wishlist">Open wishlist</a></section>
-    <section class="co-sec" data-gsi-box><h2 class="h3">Sign in</h2><p>Sign-in with Google is coming soon. Until then, guest checkout keeps everything simple — your orders are saved on this device.</p></section>
+    <section class="co-sec" data-gsi-box><h2 class="h3">Optional account benefits</h2><p>Guest checkout is ready without an account. Sign in only when you want saved address and cross-device wishlist benefits.</p></section>
   </div>`;
   const gcid = acc.dataset.gcid;
-  if (gcid) { // ready for future: activates automatically when a Google Client ID is set in Admin → Settings
-    const box = $('[data-gsi-box]')!; box.innerHTML = '<h2 class="h3">Sign in</h2><p>Sign in to see your orders on any device.</p><div id="gsi"></div>';
+  const box = $('[data-gsi-box]')!;
+  const renderSignedIn = async (profile: CustomerProfile) => {
+    const address = profile.address;
+    box.innerHTML = `<h2 class="h3">Hi, ${esc(profile.user.name || profile.user.email)}</h2><p>Signed-in benefits are active for this account.</p>${address ? `<div class="saved-address"><strong>Saved ${esc(address.type.toLowerCase())} address</strong><p>${esc(address.line1)}${address.landmark ? `, ${esc(address.landmark)}` : ''}<br>${esc(address.line2)}, ${esc(address.city)} · ${esc(address.pin)}<br>${esc(address.state)}</p><button class="btn btn-ghost" type="button" data-profile-forget>Forget saved address</button></div>` : '<p class="hint">No address is saved yet. You can opt in during checkout.</p>'}<button class="btn btn-ghost" type="button" data-logout>Sign out</button>`;
+    const forget = $('[data-profile-forget]', box);
+    forget?.addEventListener('click', async () => {
+      const next = await updateCustomerProfile({ address: null });
+      if (next) { toast('Saved address forgotten.'); await renderSignedIn(next); }
+      else toast('Could not forget the saved address. Please try again.');
+    });
+    try {
+      const r = await fetch('/api/auth/me', { credentials: 'include', headers: { accept: 'application/json' } });
+      const j = await r.json();
+      const orderSection = $('section', acc);
+      if (j.user && orderSection) {
+        const serverOrders = Array.isArray(j.orders) ? j.orders : [];
+        orderSection.innerHTML = `<h2 class="h3">Your orders</h2>${serverOrders.length ? `<ul class="order-list">${serverOrders.map((o: { order_no: string; total: number; status: string }) => `<li><a href="/track"><strong>${esc(o.order_no)}</strong><span>${esc(o.status)} · ${inr(Number(o.total) || 0)}</span></a></li>`).join('')}</ul>` : '<p>No orders on this account yet.</p>'}<a class="btn btn-ghost" href="/track">Track an order</a>`;
+      }
+    } catch { /* local account shell remains useful if the secondary order read fails */ }
+  };
+  void loadCustomerProfile().then((profile) => {
+    if (profile) { void renderSignedIn(profile); return; }
+    if (!gcid) {
+      box.innerHTML = '<h2 class="h3">Optional account benefits</h2><p>Google sign-in is not configured for this storefront yet. Guest checkout, local order summaries and local wishlist remain available.</p>';
+      return;
+    }
+    box.innerHTML = '<h2 class="h3">Sign in</h2><p>Sign in to see your orders on any device.</p><div id="gsi"></div>';
     const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
     s.onload = () => { window.google.accounts.id.initialize({ client_id: gcid, callback: async (r: { credential: string }) => { const x = await fetch('/api/auth/google', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ credential: r.credential }) }); if (x.ok) location.reload(); else toast('Sign-in failed'); } }); window.google.accounts.id.renderButton($('#gsi'), { theme: 'outline', size: 'large', shape: 'pill' }); };
     document.head.append(s);
-    fetch('/api/auth/me').then((r) => r.json()).then((j) => { if (j.user) box.innerHTML = `<h2 class="h3">Hi, ${esc(j.user.name || j.user.email)}</h2><ul class="order-list">${(j.orders || []).map((o: { order_no: string; total: number; status: string }) => `<li><strong>${esc(o.order_no)}</strong><span>${esc(o.status)} · ${inr(o.total)}</span></li>`).join('')}</ul><button class="btn btn-ghost" data-logout>Sign out</button>`; });
-    document.addEventListener('click', (ev) => { if ((ev.target as HTMLElement).closest('[data-logout]')) fetch('/api/auth/logout', { method: 'POST' }).then(() => location.reload()); });
-  }
+  });
+  document.addEventListener('click', (ev) => {
+    if ((ev.target as HTMLElement).closest('[data-logout]')) fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).then(() => { clearCustomerProfile(); location.reload(); });
+  });
 }
 
 // ---------- popup + floating chip ----------
@@ -570,6 +688,7 @@ console.log('%cLavindia Jewellery', 'font:600 20px Georgia;color:#B0126F', '\n©
 
 // ---------- init ----------
 updateCounts(); syncWishButtons(); renderCartPage(); renderWishPage();
+if (location.pathname === '/wishlist') void loadCustomerProfile();
 addEventListener('storage', () => { updateCounts(); syncWishButtons(); });
 addEventListener('pageshow', (ev) => { if ((ev as PageTransitionEvent).persisted) { updateCounts(); syncWishButtons(); } });
 export {};

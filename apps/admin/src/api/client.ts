@@ -18,38 +18,9 @@ export interface Settings { brand_name: string; tagline: string; logo: string; f
 export interface Stats { orders_today: number; orders_week: number; revenue_week: number; pending: number; products_total: number; products_published: number; low_stock: Product[]; top_products: Product[]; recent_orders: Order[]; orders_by_day: { date: string; count: number; revenue: number }[] }
 export interface AdminUser { email: string; role: 'owner' | 'editor' }
 
-const mock = import.meta.env.VITE_MOCK === '1';
 let csrf = '';
-const seedProducts: Product[] = [
-  { id: 1, code: 'JW-48217', name: 'Saanvi Gold Hoops', category_id: 1, category_name: 'Earrings', price: 1899, mrp: 2499, stock: 12, material: 'Gold Plated Alloy', purity: '22K Plated', weight: '3.8 g', dimensions: '2.2 cm', occasion: 'Daily Wear', colour: 'Gold', description: 'A polished everyday hoop with a warm finish.', care: 'Keep dry and store in the pouch.', tags: ['hoops', 'everyday'], badges: ['Bestseller'], images: [{ url: '/img/hoops.jpg', alt: 'Saanvi Gold Hoops' }], variants: [], status: 'published', publish_at: null, is_featured: 1, seo_title: 'Saanvi Gold Hoops', seo_desc: 'Everyday gold hoops from Lavindia Jewellery', sales_count: 128 },
-  { id: 2, code: 'JW-17240', name: 'Meera Pearl Drop', category_id: 2, category_name: 'Necklaces', price: 3299, mrp: 3999, stock: 4, material: '925 Sterling Silver', purity: '925', weight: '5.2 g', dimensions: '42 cm', occasion: 'Party', colour: 'Silver', description: 'Pearl drops framed in delicate silver.', care: 'Polish gently with a soft cloth.', tags: ['pearl', 'gift'], badges: ['New', 'Limited'], images: [{ url: '/img/pearl.jpg', alt: 'Meera Pearl Drop' }], variants: [], status: 'published', publish_at: null, is_featured: 1, seo_title: 'Meera Pearl Drop', seo_desc: 'Pearl necklace in sterling silver', sales_count: 92 },
-  { id: 3, code: 'JW-90318', name: 'Aarohi Stack Ring', category_id: 3, category_name: 'Rings', price: 1499, mrp: 1499, stock: 0, material: 'Brass', purity: '18K Plated', weight: '2.1 g', dimensions: '1.8 cm', occasion: 'Festive', colour: 'Rose Gold', description: 'A stackable ring with a sculpted texture.', care: 'Avoid perfume and water.', tags: ['ring', 'stack'], badges: ['Sale'], images: [], variants: [{ name: 'Ring size', options: ['6', '7', '8'] }], status: 'draft', publish_at: null, is_featured: 0, seo_title: '', seo_desc: '', sales_count: 31 },
-];
-const seedCategories: Category[] = [{ id: 1, name: 'Earrings', parent_id: null, image: '', description: '', sort: 1, is_active: 1, seo_title: '', seo_desc: '', product_count: 12 }, { id: 2, name: 'Necklaces', parent_id: null, image: '', description: '', sort: 2, is_active: 1, seo_title: '', seo_desc: '', product_count: 8 }, { id: 3, name: 'Rings', parent_id: null, image: '', description: '', sort: 3, is_active: 1, seo_title: '', seo_desc: '', product_count: 6 }, { id: 4, name: 'Daily Wear', parent_id: 1, image: '', description: '', sort: 4, is_active: 1, seo_title: '', seo_desc: '', product_count: 4 }];
-let mockProducts = [...seedProducts];
-const mockStats: Stats = { orders_today: 14, orders_week: 86, revenue_week: 248600, pending: 9, products_total: 126, products_published: 114, low_stock: seedProducts.slice(1), top_products: seedProducts.slice(0, 2), recent_orders: [], orders_by_day: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((date, i) => ({ date, count: 8 + i * 2, revenue: 18000 + i * 3500 })) };
-
-async function mockRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  await new Promise((r) => setTimeout(r, 180));
-  const method = options.method || 'GET';
-  if (path === '/api/admin/me' && method === 'GET') return { admin: { email: 'owner@lavindiajewellery.in', role: 'owner' }, csrf: 'mock-csrf' } as T;
-  if (path === '/api/admin/login' && method === 'POST') return { admin: { email: 'owner@lavindiajewellery.in', role: 'owner' }, csrf: 'mock-csrf' } as T;
-  if (path === '/api/admin/logout' && method === 'POST') return { ok: true } as T;
-  if (path === '/api/admin/stats') return mockStats as T;
-  if (path.startsWith('/api/admin/products/') && method === 'GET') return mockProducts.find((p) => p.id === Number(path.split('/').pop())) as T;
-  if (path === '/api/admin/products' && method === 'GET') return { items: mockProducts, total: mockProducts.length, page: 1, pages: 1 } as T;
-  if (path === '/api/admin/products' && method === 'POST') { const body = JSON.parse(String(options.body)); const p = { ...body, id: Date.now(), code: `JW-${Math.floor(10000 + Math.random() * 89999)}`, images: body.images || [], tags: body.tags || [], badges: body.badges || [], variants: body.variants || [] }; mockProducts = [p, ...mockProducts]; return p as T; }
-  if (path.startsWith('/api/admin/products/') && method === 'PUT') { const id = Number(path.split('/').pop()); const body = JSON.parse(String(options.body)); mockProducts = mockProducts.map((p) => p.id === id ? { ...p, ...body } : p); return mockProducts.find((p) => p.id === id) as T; }
-  if (path === '/api/admin/categories' && method === 'GET') return seedCategories as T;
-  if (path === '/api/admin/banners' && method === 'GET') return [] as T;
-  if (path === '/api/admin/coupons' && method === 'GET') return [] as T;
-  if (path === '/api/admin/orders' && method === 'GET') return { items: [], total: 0, page: 1, pages: 1 } as T;
-  if (path === '/api/admin/settings' && method === 'GET') return ({ brand_name: 'Lavindia Jewellery', tagline: 'Jewellery that feels like you', logo: '', favicon: '', whatsapp_number: '919876543210', whatsapp_greeting: 'Hi! How can we help?', upi_id: '', upi_qr: '', upi_payee: '', contact_email: 'hello@lavindiajewellery.in', contact_phone: '+91 98765 43210', address: 'Jaipur, Rajasthan', hours: 'Mon–Sat, 10am–7pm', social: { instagram: '', facebook: '', youtube: '', pinterest: '', x: '', whatsapp_channel: '', threads: '' }, shipping: { flat_fee: 99, free_over: 1999, blocked_pins: [], eta_text: '3–5 business days' }, about: { heading: '', body: '', founder_name: '', founder_title: '', founded_year: 2024, founder_image: '', values: [] }, home_sections: [], testimonials: [], seo: { default_title: 'Lavindia Jewellery', default_description: '', og_image: '' }, analytics_id: '', festival_theme: 'none', google_client_id: '' }) as T;
-  return ([] as unknown) as T;
-}
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  if (mock) return mockRequest<T>(path, options);
   const method = options.method || 'GET';
   const headers = new Headers(options.headers);
   if (method !== 'GET') { headers.set('Content-Type', 'application/json'); if (csrf) headers.set('X-CSRF-Token', csrf); }
@@ -65,7 +36,6 @@ export async function logout() { return api<{ ok: true }>('/api/admin/logout', {
 export async function save<T>(path: string, body: unknown, method: 'POST' | 'PUT' = 'PUT') { return api<T>(path, { method, body: JSON.stringify(body) }); }
 export async function remove(path: string) { return api<{ ok: true }>(path, { method: 'DELETE' }); }
 export async function uploadMedia(file: File, onProgress?: (progress: number) => void) {
-  if (mock) { onProgress?.(35); await new Promise((r) => setTimeout(r, 160)); onProgress?.(100); return { url: URL.createObjectURL(file), id: `mock-${Date.now()}`, size: file.size }; }
   return new Promise<{ url: string; id: string; size: number }>((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open('POST', '/api/admin/media');

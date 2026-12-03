@@ -75,7 +75,7 @@ export async function getSettings(db: D1Database): Promise<Settings> {
   const { results } = await db.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
   const s: Record<string, unknown> = structuredClone(DEFAULT_SETTINGS);
   for (const r of results ?? []) {
-    if (r.key === 'cache_version') continue;
+    if (!Object.hasOwn(DEFAULT_SETTINGS, r.key)) continue;
     const v = parseJSON<unknown>(r.value, undefined);
     if (v === undefined) continue;
     const def = (DEFAULT_SETTINGS as Record<string, unknown>)[r.key];

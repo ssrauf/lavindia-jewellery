@@ -1,0 +1,6 @@
+import { e } from '../lib/util';
+
+/** Public login screen only. The administration SPA and its chunks are session-gated. */
+export function merchantLogin(brand: string, googleClient: string): string {
+  return `<!doctype html><html lang="en-IN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Merchant sign in · ${e(brand)}</title><link rel="stylesheet" href="/assets/merchant-login.css"></head><body><main class="card"><a href="/" class="back">← Back to shop</a><span class="eyebrow">Merchant workspace</span><h1>${e(brand)}</h1><p>Sign in to manage products, prices and WhatsApp orders.</p><form data-login><label>Email address<input type="email" name="email" autocomplete="username" maxlength="120" required></label><label>Password<input type="password" name="password" autocomplete="current-password" maxlength="200" required></label><button>Sign in</button></form>${googleClient ? `<div id="google" data-client="${e(googleClient)}"></div>` : ''}<p class="notice" role="status" aria-live="polite"></p><small>For authorised shop staff only.</small></main><script type="module" src="/assets/merchant-login.js"></script></body></html>`;
+}
