@@ -1,0 +1,112 @@
+{
+  "routes": [
+    {
+      "path": "/",
+      "title": "Home"
+    },
+    {
+      "path": "/shop",
+      "title": "Shop"
+    },
+    {
+      "path": "/c/:slug",
+      "title": "Collection"
+    },
+    {
+      "path": "/p/:slug",
+      "title": "Product"
+    },
+    {
+      "path": "/search",
+      "title": "Search"
+    },
+    {
+      "path": "/cart",
+      "title": "Bag"
+    },
+    {
+      "path": "/checkout",
+      "title": "Checkout"
+    },
+    {
+      "path": "/order/:no",
+      "title": "Order handoff"
+    },
+    {
+      "path": "/wishlist",
+      "title": "Wishlist"
+    },
+    {
+      "path": "/account",
+      "title": "Account"
+    },
+    {
+      "path": "/track",
+      "title": "Order tracking"
+    },
+    {
+      "path": "/about",
+      "title": "Our story"
+    },
+    {
+      "path": "/contact",
+      "title": "Contact"
+    },
+    {
+      "path": "/faq",
+      "title": "FAQ"
+    },
+    {
+      "path": "/page/:slug",
+      "title": "Customer information"
+    },
+    {
+      "path": "/admin/",
+      "title": "Admin: Dashboard"
+    },
+    {
+      "path": "/admin/products",
+      "title": "Admin: Products"
+    },
+    {
+      "path": "/admin/products/new",
+      "title": "Admin: Add product"
+    },
+    {
+      "path": "/admin/products/:id/edit",
+      "title": "Admin: Edit product"
+    },
+    {
+      "path": "/admin/import-export",
+      "title": "Admin: Import / Export"
+    },
+    {
+      "path": "/admin/categories",
+      "title": "Admin: Categories"
+    },
+    {
+      "path": "/admin/banners",
+      "title": "Admin: Banners & Promotions"
+    },
+    {
+      "path": "/admin/coupons",
+      "title": "Admin: Coupons"
+    },
+    {
+      "path": "/admin/orders",
+      "title": "Admin: Orders"
+    },
+    {
+      "path": "/admin/settings",
+      "title": "Admin: Settings"
+    },
+    {
+      "path": "/admin/pages",
+      "title": "Admin: Pages"
+    },
+    {
+      "path": "/admin/admins",
+      "title": "Admin: Admin users & Audit"
+    }
+  ]
+}

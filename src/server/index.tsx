@@ -1,3 +1,4 @@
+import { trustedOrigin } from './lib/util';
 /**
  * Lavindia Jewellery — Cloudflare Pages advanced-mode worker (dist/_worker.js).
  * SSR storefront + public/admin JSON APIs + D1 media + SEO files.
@@ -7,8 +8,10 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { Env } from './lib/util';
 import { e, normalizeCodeQuery } from './lib/util';
-import { getSettings, getCategories, getActiveBanners, queryCatalog, getProductBy, getRelated, type Settings, type Category, type Product } from './lib/data';
-import { securityHeaders, isSuspiciousClient, isGoodBot } from './lib/security';
+import { getSettings, getCategories, getActiveBanners, type Settings, type Category, type Product } from './lib/data';
+import { readCatalog, readCategories, readProduct, readRelated } from './lib/catalog-read';
+import { merchantLogin } from './views/merchant-login';
+import { securityHeaders, readSession } from './lib/security';
 import { publicApi, STATES } from './routes/public';
 import { adminApi } from './routes/admin';
 import { layout, type PageMeta } from './views/layout';
@@ -16,45 +19,44 @@ import * as V from './views/pages';
 
 declare const __BUILD__: string;
 const BUILD = typeof __BUILD__ !== 'undefined' ? __BUILD__ : 'dev';
+const SITEMAP_PAGE_SIZE = 45_000;
 
 type C = Context<{ Bindings: Env }>;
 const app = new Hono<{ Bindings: Env }>();
 
-// ---------- global: anti-scrape + security headers ----------
+function siteOrigin(c: C): string {
+  return trustedOrigin(c.env.PUBLIC_SITE_URL);
+}
+
+function isLocalOrigin(origin: string): boolean {
+  try { return /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i.test(new URL(origin).host); } catch { return false; }
+}
+
+function publicUrl(origin: string, value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const url = new URL(value.trim(), origin);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : '';
+  } catch { return ''; }
+}
+
+function sitemapImage(origin: string, value: unknown, title: string): string {
+  const image = publicUrl(origin, value);
+  return image ? `<image:image><image:loc>${e(image)}</image:loc><image:title>${e(title)}</image:title></image:image>` : '';
+}
+
+// ---------- global: security headers (must remain the first middleware) ----------
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
-  const ua = c.req.header('user-agent') ?? '';
-  const isStatic = /^\/(assets|img|fonts|media)\//.test(url.pathname) || /\.(webp|png|jpg|svg|ico|woff2|css|js|txt|xml)$/.test(url.pathname);
-  if (!isStatic && isSuspiciousClient(ua)) {
-    return new Response('Automated access is not permitted. If you are a person, please use a regular browser.', { status: 403, headers: { 'content-type': 'text/plain' } });
-  }
-  await next();
   const isAdmin = url.pathname.startsWith('/admin') || url.pathname.startsWith('/api/admin');
-  // Static asset responses from env.ASSETS are immutable; clone headers to make them mutable.
-  try { securityHeaders(c.res.headers, isAdmin); } catch {
-    const r = new Response(c.res.body, c.res); securityHeaders(r.headers, isAdmin); c.res = r;
-  }
-});
-
-// ---------- first-run D1 bootstrap (schema + demo catalogue) ----------
-// If the bound D1 database is empty (fresh Cloudflare setup), create tables and load the demo
-// catalogue from the deployment's private /_internal/*.sql files. Runs once per isolate.
-let bootstrapped: Promise<void> | null = null;
-async function ensureDb(env: Env, origin: string) {
-  const t = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='settings'").first();
-  if (t) return;
-  for (const f of ['schema', 'seed']) {
-    const r = await env.ASSETS.fetch(new Request(new URL(`/_internal/${f}.sql`, origin)));
-    if (!r.ok) throw new Error(`bootstrap file ${f} missing`);
-    const stmts = (await r.text()).split(/;\s*\n/).map((x) => x.replace(/^\s*--.*$/gm, '').trim()).filter(Boolean);
-    for (let i = 0; i < stmts.length; i += 40) await env.DB.batch(stmts.slice(i, i + 40).map((q) => env.DB.prepare(q)));
-  }
-  if (env.ADMIN_EMAIL) await env.DB.prepare("INSERT OR IGNORE INTO admins (email, role) VALUES (?, 'owner')").bind(env.ADMIN_EMAIL.toLowerCase()).run().catch(() => {});
-}
-app.use('*', async (c, next) => {
-  if (!bootstrapped) bootstrapped = ensureDb(c.env, new URL(c.req.url).origin).catch((err) => { bootstrapped = null; throw err; });
-  await bootstrapped;
+  const initial = new Headers();
+  securityHeaders(initial, isAdmin);
+  initial.forEach((value, name) => c.header(name, value));
   await next();
+  // Re-apply after route handlers so early responses, errors, and asset fall-through cannot omit policy headers.
+  const final = new Headers(c.res.headers);
+  securityHeaders(final, isAdmin);
+  final.forEach((value, name) => c.header(name, value));
 });
 
 // ---------- APIs ----------
@@ -79,10 +81,14 @@ app.get('/media/:id{[A-Za-z0-9_-]{6,40}}', async (c) => {
 app.get('/admin', (c) => c.redirect('/admin/', 301));
 app.get('/admin/*', async (c) => {
   const url = new URL(c.req.url);
-  if (/\.[a-z0-9]{2,5}$/i.test(url.pathname)) {
-    const r = await c.env.ASSETS.fetch(c.req.raw);
-    if (r.status !== 404) return withHeaders(r, { 'cache-control': url.pathname.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=300' });
+  const asset = /\.[a-z0-9]{2,5}$/i.test(url.pathname) || url.pathname.startsWith('/admin/assets/');
+  const session = await readSession(c, 'admin');
+  if (!session) {
+    if (asset) return new Response('Sign in required', {status: 401, headers: {'Cache-Control':'private, no-store'}});
+    const settings = await getSettings(c.env.DB);
+    return new Response(merchantLogin(settings.brand_name, settings.google_client_id), {headers: {'Content-Type':'text/html; charset=utf-8', 'Cache-Control':'private, no-store'}});
   }
+  if (asset) return withHeaders(await c.env.ASSETS.fetch(c.req.raw), { 'cache-control': 'private, no-store' });
   const idx = await c.env.ASSETS.fetch(new Request(new URL('/admin/index.html', url.origin)));
   const res = new Response(idx.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   return res;
@@ -90,10 +96,11 @@ app.get('/admin/*', async (c) => {
 
 // ---------- SEO / AI files ----------
 app.get('/robots.txt', async (c) => {
-  const o = new URL(c.req.url).origin;
+  const o = siteOrigin(c);
+  const sameOrigin = new URL(c.req.url).origin === o;
   return c.text(`# Lavindia Jewellery — search engines and AI answer engines welcome on public pages.
 User-agent: *
-Allow: /
+${sameOrigin ? 'Allow: /' : 'Disallow: /'}
 Disallow: /admin/
 Disallow: /api/
 Disallow: /checkout
@@ -118,27 +125,65 @@ Sitemap: ${o}/sitemap.xml
 `, 200, { 'cache-control': 'public, max-age=3600' });
 });
 
-app.get('/sitemap.xml', async (c) => {
-  const o = new URL(c.req.url).origin;
-  const db = c.env.DB;
-  const [cats, prods, pages] = await Promise.all([
-    getCategories(db),
-    db.prepare(`SELECT p.slug, p.name, p.images, p.updated_at FROM products p WHERE (p.status = 'published' OR (p.status='scheduled' AND p.publish_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))) ORDER BY p.id DESC LIMIT 5000`).all<{ slug: string; name: string; images: string; updated_at: string }>(),
-    db.prepare('SELECT slug, updated_at FROM pages').all<{ slug: string; updated_at: string }>(),
+type SitemapEntry = { path: string; lastmod?: string; images?: string };
+
+async function readSitemapRows<T>(db: D1Database, sql: string): Promise<T[]> {
+  const rows: T[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = await db.prepare(sql).bind(1000, offset).all<T>();
+    const result = page.results ?? [];
+    rows.push(...result);
+    if (result.length < 1000) return rows;
+  }
+}
+
+async function sitemapEntries(db: D1Database, origin: string): Promise<SitemapEntry[]> {
+  const [cats, products, pages] = await Promise.all([
+    readCategories(db),
+    readSitemapRows<{ slug: string; name: string; images: string; updated_at: string }>(db, `SELECT p.slug, p.name, p.images, p.updated_at FROM products p JOIN categories c ON c.id = p.category_id AND c.is_active = 1 WHERE (p.status = 'published' OR (p.status = 'scheduled' AND p.publish_at IS NOT NULL AND p.publish_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))) ORDER BY p.id DESC LIMIT ? OFFSET ?`),
+    readSitemapRows<{ slug: string; updated_at: string }>(db, 'SELECT slug, updated_at FROM pages ORDER BY slug LIMIT ? OFFSET ?'),
   ]);
-  const u = (loc: string, extra = '', lastmod = '') => `<url><loc>${e(o + loc)}</loc>${lastmod ? `<lastmod>${e(lastmod.slice(0, 10))}</lastmod>` : ''}${extra}</url>`;
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
-${u('/')}${u('/shop')}${u('/about')}${u('/contact')}${u('/faq')}
-${cats.map((ct) => u(`/c/${ct.slug}`, ct.image ? `<image:image><image:loc>${e(o + ct.image)}</image:loc></image:image>` : '')).join('\n')}
-${(prods.results ?? []).map((p) => { let imgs: { url: string }[] = []; try { imgs = JSON.parse(p.images); } catch { /* */ } return u(`/p/${p.slug}`, imgs.slice(0, 4).map((i) => `<image:image><image:loc>${e(i.url.startsWith('http') ? i.url : o + i.url)}</image:loc><image:title>${e(p.name)}</image:title></image:image>`).join(''), p.updated_at); }).join('\n')}
-${(pages.results ?? []).filter((p) => p.slug !== 'faq').map((p) => u(`/page/${p.slug}`, '', p.updated_at)).join('\n')}
-</urlset>`;
-  return c.body(xml, 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  const entries: SitemapEntry[] = [
+    { path: '/' }, { path: '/shop' }, { path: '/about' }, { path: '/contact' }, ...(pages.some((p) => p.slug === 'faq') ? [{ path: '/faq' }] : []),
+    ...cats.map((ct) => ({ path: `/c/${ct.slug}`, images: sitemapImage(origin, ct.image, ct.name) })),
+    ...products.map((p) => {
+      let images: { url?: string }[] = [];
+      try { images = JSON.parse(p.images); } catch { /* malformed admin image JSON is not crawlable */ }
+      return { path: `/p/${p.slug}`, lastmod: p.updated_at, images: images.slice(0, 4).map((image) => sitemapImage(origin, image?.url, p.name)).join('') };
+    }),
+    ...pages.filter((p) => p.slug !== 'faq' && /^[a-z0-9-]{2,60}$/.test(p.slug)).map((p) => ({ path: `/page/${p.slug}`, lastmod: p.updated_at })),
+  ];
+  return entries;
+}
+
+function sitemapXml(origin: string, entries: SitemapEntry[]): string {
+  const u = (entry: SitemapEntry) => `<url><loc>${e(publicUrl(origin, entry.path))}</loc>${entry.lastmod ? `<lastmod>${e(entry.lastmod.slice(0, 10))}</lastmod>` : ''}${entry.images ?? ''}</url>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${entries.map(u).join('\n')}\n</urlset>`;
+}
+
+app.get('/sitemap.xml', async (c) => {
+  const origin = siteOrigin(c);
+  const entries = await sitemapEntries(c.env.DB, origin);
+  if (entries.length > SITEMAP_PAGE_SIZE) {
+    const pages = Math.ceil(entries.length / SITEMAP_PAGE_SIZE);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${Array.from({ length: pages }, (_, i) => `<sitemap><loc>${e(`${origin}/sitemap-${i + 1}.xml`)}</loc></sitemap>`).join('\n')}\n</sitemapindex>`;
+    return c.body(xml, 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  }
+  return c.body(sitemapXml(origin, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+});
+
+app.get('/sitemap-:page{[0-9]+}.xml', async (c) => {
+  const origin = siteOrigin(c);
+  const entries = await sitemapEntries(c.env.DB, origin);
+  const page = Number(c.req.param('page'));
+  const pages = Math.ceil(entries.length / SITEMAP_PAGE_SIZE);
+  if (!Number.isInteger(page) || page < 1 || page > pages) return c.text('Not found', 404);
+  const start = (page - 1) * SITEMAP_PAGE_SIZE;
+  return c.body(sitemapXml(origin, entries.slice(start, start + SITEMAP_PAGE_SIZE)), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
 });
 
 app.get('/llms.txt', async (c) => {
-  const o = new URL(c.req.url).origin;
+  const o = siteOrigin(c);
   const s = await getSettings(c.env.DB);
   const cats = (await getCategories(c.env.DB)).filter((x) => !x.parent_id);
   return c.text(`# ${s.brand_name}
@@ -166,24 +211,40 @@ ${cats.map((ct) => `- [${ct.name}](${o}/c/${ct.slug}): ${ct.description}`).join(
 });
 
 // ---------- storefront (SSR, edge-cached per cache_version) ----------
-interface Ctx { s: Settings; cats: Category[]; banners: Record<string, unknown>[]; origin: string }
+interface Ctx { s: Settings; cats: Category[]; banners: Record<string, unknown>[]; origin: string; previewNoindex: boolean }
 // In-isolate memo of the shared layout data (settings + categories + banners). Valid while cache_version is unchanged,
 // so an admin save shows up on the next request, yet most requests cost 1 row read instead of ~200.
-let baseMemo: { ver: string; at: number; data: Omit<Ctx, 'origin'> } | null = null;
-async function cacheVersion(db: D1Database) {
-  try { return (await db.prepare("SELECT value FROM settings WHERE key = 'cache_version'").first<{ value: string }>())?.value ?? '0'; } catch { return '0'; }
+let baseMemo: { ver: string; at: number; data: Omit<Ctx, 'origin' | 'previewNoindex'> } | null = null;
+const VERSION_TTL_MS = 7_500;
+type VersionSnapshot = { value: string; cacheable: boolean };
+const versionMemo = new WeakMap<object, { value: string; at: number }>();
+async function cacheVersion(db: D1Database): Promise<VersionSnapshot> {
+  const now = Date.now();
+  const binding = db as unknown as object;
+  const hit = versionMemo.get(binding);
+  if (hit && now - hit.at < VERSION_TTL_MS) return { value: hit.value, cacheable: true };
+  try {
+    const value = (await db.prepare("SELECT value FROM settings WHERE key = 'cache_version'").first<{ value: string }>())?.value ?? '0';
+    versionMemo.set(binding, { value, at: now });
+    return { value, cacheable: true };
+  } catch {
+    // Never turn a failed version read into a shared '0' cache key: that could serve hidden/stale rows.
+    return { value: '', cacheable: false };
+  }
 }
 async function base(c: C): Promise<Ctx> {
-  const origin = new URL(c.req.url).origin;
-  const ver = await cacheVersion(c.env.DB);
-  if (baseMemo && baseMemo.ver === ver && Date.now() - baseMemo.at < 300_000) return { ...baseMemo.data, origin };
-  const [s, cats, banners] = await Promise.all([getSettings(c.env.DB), getCategories(c.env.DB), getActiveBanners(c.env.DB)]);
+  const origin = siteOrigin(c);
+  const requestOrigin = new URL(c.req.url).origin;
+  const previewNoindex = requestOrigin !== origin && !isLocalOrigin(requestOrigin);
+  const version = await cacheVersion(c.env.DB);
+  if (baseMemo && version.cacheable && baseMemo.ver === version.value && Date.now() - baseMemo.at < 300_000) return { ...baseMemo.data, origin, previewNoindex };
+  const [s, cats, banners] = await Promise.all([getSettings(c.env.DB), readCategories(c.env.DB), getActiveBanners(c.env.DB)]);
   const data = { s, cats, banners: banners as Record<string, unknown>[] };
-  baseMemo = { ver, at: Date.now(), data };
-  return { ...data, origin };
+  if (version.cacheable) baseMemo = { ver: version.value, at: Date.now(), data };
+  return { ...data, origin, previewNoindex };
 }
 function html(x: Ctx, meta: PageMeta, body: string, status = 200, cacheable = true) {
-  const out = layout(x.s, x.cats, x.banners, meta, body, x.origin).replaceAll('__BUILD__', BUILD);
+  const out = layout(x.s, x.cats, x.banners, { ...meta, noindex: Boolean(meta.noindex || x.previewNoindex) }, body, x.origin).replaceAll('__BUILD__', BUILD);
   return new Response(out, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': cacheable ? 'public, max-age=0, must-revalidate' : 'no-store', 'x-bj-build': BUILD } });
 }
 function withHeaders(r: Response, h: Record<string, string>) { const n = new Response(r.body, r); for (const [k, v] of Object.entries(h)) n.headers.set(k, v); return n; }
@@ -194,16 +255,18 @@ app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   if (c.req.method !== 'GET' || url.pathname.startsWith('/api') || url.pathname.startsWith('/admin') || url.pathname.startsWith('/media') || /\.[a-z0-9]{2,5}$/i.test(url.pathname)) return next();
   if (['/cart', '/checkout', '/account', '/wishlist', '/track'].includes(url.pathname) || url.pathname.startsWith('/order/')) return next();
-  const ver = await cacheVersion(c.env.DB);
-  const memKey = `${url.pathname}${url.search}|${ver}|${BUILD}`;
+  const version = await cacheVersion(c.env.DB);
+  if (!version.cacheable) return next();
+  // Include origin: one warm isolate can receive multiple Pages hosts.
+  const memKey = `${url.origin}${url.pathname}${url.search}|${version.value}|${BUILD}`;
   const mem = htmlMemo.get(memKey);
   if (mem && Date.now() - mem.at < 300_000) return new Response(mem.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=0, must-revalidate', 'x-bj-cache': 'MEM', 'x-bj-build': BUILD } });
-  const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}__v=${encodeURIComponent(ver)}-${BUILD}`, { method: 'GET' });
+  const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}__v=${encodeURIComponent(version.value)}-${BUILD}`, { method: 'GET' });
   const cache = (caches as unknown as { default: Cache }).default;
   const hit = await cache.match(key);
   if (hit) { const r = new Response(hit.body, hit); r.headers.set('x-bj-cache', 'HIT'); r.headers.set('cache-control', 'public, max-age=0, must-revalidate'); return r; }
   await next();
-  if (c.res.status === 200 && (c.res.headers.get('content-type') ?? '').includes('text/html')) {
+  if (c.res.status === 200 && (c.res.headers.get('content-type') ?? '').includes('text/html') && !/no-store/i.test(c.res.headers.get('cache-control') ?? '')) {
     const toCache = c.res.clone();
     if (htmlMemo.size > 80) htmlMemo.delete(htmlMemo.keys().next().value as string);
     htmlMemo.set(memKey, { at: Date.now(), body: await c.res.clone().text() });
@@ -216,9 +279,9 @@ app.use('*', async (c, next) => {
 app.get('/', async (c) => {
   const x = await base(c);
   const [fresh, best, featured] = await Promise.all([
-    queryCatalog(c.env.DB, { sort: 'new', limit: 12 }),
-    queryCatalog(c.env.DB, { sort: 'popular', limit: 8 }),
-    queryCatalog(c.env.DB, { featured: true, sort: 'popular', limit: 6 }),
+    readCatalog(c.env.DB, { sort: 'new', limit: 12 }),
+    readCatalog(c.env.DB, { sort: 'popular', limit: 8 }),
+    readCatalog(c.env.DB, { featured: true, sort: 'popular', limit: 6 }),
   ]);
   const hero = x.banners.find((b) => b.type === 'hero');
   const ld = [{ '@context': 'https://schema.org', '@type': 'WebSite', name: x.s.brand_name, url: x.origin, potentialAction: { '@type': 'SearchAction', target: `${x.origin}/search?q={search_term_string}`, 'query-input': 'required name=search_term_string' } }];
@@ -228,17 +291,41 @@ app.get('/', async (c) => {
   }, V.home(x.s, x.cats, x.banners, { fresh: fresh.items, best: best.items, featured: featured.items.length ? featured.items : best.items }));
 });
 
+const SHOP_SORTS = new Set(['new', 'popular', 'price_asc', 'price_desc', 'discount']);
+function shopText(value: unknown, max: number): string {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+function shopPrice(value: unknown): string {
+  const text = shopText(value, 8);
+  return /^\d{1,8}$/.test(text) && Number(text) <= 10_000_000 ? text : '';
+}
 function parseShopQuery(c: C) {
   const q = c.req.query();
   const keep: Record<string, string> = {};
-  for (const k of ['sort', 'max', 'colour', 'occasion', 'in_stock', 'q', 'page', 'badge']) if (q[k]) keep[k] = String(q[k]).slice(0, 60);
+  const sort = shopText(q.sort, 20);
+  if (SHOP_SORTS.has(sort)) keep.sort = sort;
+  for (const k of ['material', 'purity', 'colour', 'occasion', 'badge']) {
+    const value = shopText(q[k], k === 'badge' ? 20 : 60);
+    if (value) keep[k] = value;
+  }
+  for (const k of ['min', 'max']) {
+    const value = shopPrice(q[k]);
+    if (value) keep[k] = value;
+  }
+  const search = shopText(q.q, 60).replace(/[%_]/g, '').replace(/\s+/g, ' ');
+  if (search) keep.q = search;
+  const page = shopText(q.page, 3);
+  if (/^\d{1,3}$/.test(page)) keep.page = String(Math.min(500, Math.max(1, Number(page))));
+  if (q.in_stock === '1') keep.in_stock = '1';
   return keep;
 }
 async function listing(c: C, x: Ctx, opts: { cat?: Category; q?: string; title: string; intro: string; path: string; crumbs: [string, string][]; noindex?: boolean }) {
   const q = parseShopQuery(c);
   const page = Math.min(500, Math.max(1, Number(q.page) || 1));
-  const result = await queryCatalog(c.env.DB, {
-    category: opts.cat?.slug, q: opts.q, sort: q.sort, max: q.max ? Number(q.max) : undefined, colour: q.colour, occasion: q.occasion,
+  const search = opts.q ?? q.q;
+  const result = await readCatalog(c.env.DB, {
+    category: opts.cat?.slug, q: search, sort: q.sort, min: q.min ? Number(q.min) : undefined, max: q.max ? Number(q.max) : undefined,
+    material: q.material, purity: q.purity, colour: q.colour, occasion: q.occasion,
     in_stock: q.in_stock === '1', page, limit: 24, badge: q.badge,
   });
   const children = opts.cat ? x.cats.filter((ct) => ct.parent_id === opts.cat!.id) : x.cats.filter((ct) => !ct.parent_id);
@@ -248,7 +335,7 @@ async function listing(c: C, x: Ctx, opts: { cat?: Category; q?: string; title: 
   ];
   const filtered = Object.keys(q).some((k) => k !== 'page');
   const path = opts.path + (page > 1 ? `?page=${page}` : '');
-  const body = V.shop({ title: opts.title, intro: opts.intro, cat: opts.cat, children: opts.q ? [] : children, result, query: q, basePath: opts.path, crumbs: opts.crumbs });
+  const body = V.shop({ title: opts.title, intro: opts.intro, cat: opts.cat, children: search ? [] : children, result, query: q, basePath: opts.path, crumbs: opts.crumbs });
   return html(x, { title: opts.cat?.seo_title || `${opts.title} | ${x.s.brand_name}`, description: opts.cat?.seo_desc || opts.intro, path, jsonld: ld, noindex: opts.noindex || filtered, bodyClass: 'pg-shop', image: result.items[0]?.images[0]?.url }, body);
 }
 
@@ -268,33 +355,36 @@ app.get('/search', async (c) => {
   const x = await base(c);
   const q = (c.req.query('q') ?? '').trim().slice(0, 60);
   const code = normalizeCodeQuery(q);
-  if (code) { const p = await getProductBy(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 302); }
+  if (code) { const p = await readProduct(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 302); }
   return listing(c, x, { q: q || undefined, title: q ? `Results for “${q}”` : 'Search', intro: q ? 'Matching designs from our collection.' : 'Search by name, category, colour or product code.', path: '/search', crumbs: [['Home', '/'], ['Search', '/search']], noindex: true });
 });
 
 function productLd(x: Ctx, p: Product) {
   const url = `${x.origin}/p/${p.slug}`;
-  const valid = new Date(Date.now() + 1000 * 60 * 60 * 24 * 90).toISOString().slice(0, 10);
+  const images = p.images.map((i) => publicUrl(x.origin, i.url)).filter(Boolean);
+  const offer = p.is_demo ? undefined : {
+    '@type': 'Offer', url, priceCurrency: 'INR', price: p.price,
+    availability: p.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', itemCondition: 'https://schema.org/NewCondition', seller: { '@type': 'Organization', name: x.s.brand_name },
+    shippingDetails: { '@type': 'OfferShippingDetails', shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'IN' }, shippingRate: { '@type': 'MonetaryAmount', value: p.price >= x.s.shipping.free_over ? 0 : x.s.shipping.flat_fee, currency: 'INR' } },
+  };
   return [
     { '@context': 'https://schema.org', '@type': 'Product', name: p.name, sku: p.code, mpn: p.code, productID: p.code, url, description: p.seo_desc || p.description.slice(0, 300),
-      image: p.images.map((i) => (i.url.startsWith('http') ? i.url : x.origin + i.url)), brand: { '@type': 'Brand', name: x.s.brand_name }, category: p.category_name, material: p.material || undefined, color: p.colour || undefined,
-      offers: { '@type': 'Offer', url, priceCurrency: 'INR', price: p.price, priceValidUntil: valid, availability: p.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', itemCondition: 'https://schema.org/NewCondition', seller: { '@type': 'Organization', name: x.s.brand_name },
-        shippingDetails: { '@type': 'OfferShippingDetails', shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'IN' }, shippingRate: { '@type': 'MonetaryAmount', value: p.price >= x.s.shipping.free_over ? 0 : x.s.shipping.flat_fee, currency: 'INR' } } } },
-    { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [['Home', '/'], [p.category_name ?? 'Shop', `/c/${p.category_slug}`], [p.name, `/p/${p.slug}`]].map(([name, href], i) => ({ '@type': 'ListItem', position: i + 1, name, item: x.origin + href })) },
+      image: images, brand: { '@type': 'Brand', name: x.s.brand_name }, category: p.category_name, material: p.material || undefined, color: p.colour || undefined, offers: offer },
+    { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [['Home', '/'], ...(p.category_slug ? [[p.category_name ?? 'Shop', `/c/${p.category_slug}`] as [string, string]] : []), [p.name, `/p/${p.slug}`]].map(([name, href], i) => ({ '@type': 'ListItem', position: i + 1, name, item: x.origin + href })) },
   ];
 }
 app.get('/p/:slug', async (c) => {
   const x = await base(c);
   const slug = c.req.param('slug');
-  let p = await getProductBy(c.env.DB, 'slug', slug);
-  if (!p) { const code = normalizeCodeQuery(slug); if (code) { p = await getProductBy(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 301); } }
+  let p = await readProduct(c.env.DB, 'slug', slug);
+  if (!p) { const code = normalizeCodeQuery(slug); if (code) { p = await readProduct(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 301); } }
   if (!p) return notFound(c, x);
-  const related = await getRelated(c.env.DB, p, 10);
+  const related = await readRelated(c.env.DB, p, 10);
   const title = p.seo_title || `${p.name} (${p.code}) | ${x.s.brand_name}`;
-  const desc = p.seo_desc || `${p.name} — ${p.material || 'premium finish'}${p.colour ? `, ${p.colour.toLowerCase()} tone` : ''}. ₹${p.price.toLocaleString('en-IN')}. Product code ${p.code}. Order on WhatsApp & pay by UPI. Shipping across India.`;
+  const desc = p.seo_desc || `${p.name}${p.material ? ` — ${p.material}` : ''}${p.colour ? `, ${p.colour.toLowerCase()} tone` : ''}. ₹${p.price.toLocaleString('en-IN')}. Product code ${p.code}. Order on WhatsApp & pay by UPI. Shipping across India.`;
   return html(x, { title, description: desc.slice(0, 300), path: `/p/${p.slug}`, image: p.images[0]?.url, jsonld: productLd(x, p), type: 'product', bodyClass: 'pg-pdp', preload: p.images[0] ? `<link rel="preload" as="image" href="${e(p.images[0].url)}">` : '' }, V.product(x.s, p, related));
 });
-app.get('/product/:code', async (c) => { const code = normalizeCodeQuery(c.req.param('code')); const p = code ? await getProductBy(c.env.DB, 'code', code) : null; return p ? c.redirect(`/p/${p.slug}`, 301) : c.redirect('/shop', 302); });
+app.get('/product/:code', async (c) => { const code = normalizeCodeQuery(c.req.param('code')); const p = code ? await readProduct(c.env.DB, 'code', code) : null; return p ? c.redirect(`/p/${p.slug}`, 301) : c.redirect('/shop', 302); });
 
 app.get('/about', async (c) => {
   const x = await base(c);
@@ -352,7 +442,7 @@ app.all('*', async (c) => {
       const long = /^\/(assets|img|fonts)\//.test(p);
       return withHeaders(r, { 'cache-control': long ? 'public, max-age=31536000, immutable' : 'public, max-age=3600' });
     }
-    if (isGoodBot(c.req.header('user-agent') ?? '') || true) return notFound(c);
+    return notFound(c);
   }
   return c.text('Method not allowed', 405);
 });
@@ -361,7 +451,7 @@ app.onError((err, c) => {
   console.error('Unhandled', err);
   const msg = String((err as Error)?.message ?? err);
   if (/row read limit|row write limit|exceeded.*D1|D1_ERROR.*limit/i.test(msg)) {
-    const q = { 'retry-after': '3600', 'cache-control': 'no-store' };
+    const q = { 'retry-after': '30', 'cache-control': 'no-store' };
     if (new URL(c.req.url).pathname.startsWith('/api')) return c.json({ error: 'We are very busy right now. Please try again in a little while, or message us on WhatsApp.' }, 503, q);
     return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lavindia Jewellery</title><body style="font-family:sans-serif;text-align:center;padding:4rem 1.5rem;color:#3A0F2E;background:#FDEFF8"><h1 style="font-family:Georgia,serif">Lavindia Jewellery</h1><p>We are very busy right now. Please check back shortly, or order directly on WhatsApp.</p><p><a style="color:#B0126F" href="https://wa.me/918520873829">Chat on WhatsApp</a></p></body>', { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', ...q } });
   }

@@ -43,10 +43,14 @@ const SOCIAL_PATHS: Record<string, [string, string]> = {
 };
 export const WA_PATH = SOCIAL_PATHS.whatsapp_channel[1];
 
+export function hasSocialLinks(s: Settings) {
+  return Object.entries(s.social).some(([key, url]) => Boolean(SOCIAL_PATHS[key]) && /^https:\/\//.test(url));
+}
+
 export function socialLinks(s: Settings, cls = 'social') {
   const items = Object.entries(s.social).filter(([, url]) => url && /^https:\/\//.test(url));
-  const wa = `<a href="https://wa.me/${e(s.whatsapp_number)}" target="_blank" rel="noopener" aria-label="WhatsApp"><svg viewBox="0 0 24 24" aria-hidden="true">${WA_PATH}</svg></a>`;
-  return `<div class="${cls}">${items.map(([k, url]) => SOCIAL_PATHS[k] ? `<a href="${e(url)}" target="_blank" rel="noopener me" aria-label="${SOCIAL_PATHS[k][0]}"><svg viewBox="0 0 24 24" aria-hidden="true">${SOCIAL_PATHS[k][1]}</svg></a>` : '').join('')}${wa}</div>`;
+  if (!items.some(([k]) => SOCIAL_PATHS[k])) return '';
+  return `<div class="${cls}">${items.map(([k, url]) => SOCIAL_PATHS[k] ? `<a href="${e(url)}" target="_blank" rel="noopener me" aria-label="${SOCIAL_PATHS[k][0]}"><svg viewBox="0 0 24 24" aria-hidden="true">${SOCIAL_PATHS[k][1]}</svg></a>` : '').join('')}</div>`;
 }
 
 export interface PageMeta {
@@ -54,20 +58,27 @@ export interface PageMeta {
   bodyClass?: string; type?: string; preload?: string;
 }
 
+function publicUrl(origin: string, value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const url = new URL(value.trim(), origin);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : '';
+  } catch { return ''; }
+}
+
 export function layout(s: Settings, cats: Category[], banners: Record<string, unknown>[], meta: PageMeta, body: string, origin: string) {
-  const url = origin + meta.path;
-  const img = meta.image ? (meta.image.startsWith('http') ? meta.image : origin + meta.image) : origin + s.seo.og_image;
+  const url = publicUrl(origin, meta.path);
+  const img = publicUrl(origin, meta.image) || publicUrl(origin, s.seo.og_image) || publicUrl(origin, s.favicon);
   const top = cats.filter((c) => !c.parent_id);
   const announcement = banners.find((b) => b.type === 'announcement');
   const floating = banners.find((b) => b.type === 'floating');
   const popup = banners.find((b) => b.type === 'popup');
   const ribbon = banners.find((b) => b.type === 'ribbon');
   const org = {
-    '@context': 'https://schema.org', '@type': 'JewelryStore', name: s.brand_name, url: origin, logo: origin + (s.logo || '/favicon.svg'),
-    image: origin + s.seo.og_image, telephone: s.contact_phone, email: s.contact_email, foundingDate: String(s.about.founded_year),
+    '@context': 'https://schema.org', '@type': 'Organization', name: s.brand_name, url: origin, logo: publicUrl(origin, s.logo) || publicUrl(origin, s.favicon),
+    image: publicUrl(origin, s.seo.og_image) || undefined, telephone: s.contact_phone, email: s.contact_email, foundingDate: String(s.about.founded_year),
     founder: { '@type': 'Person', name: s.about.founder_name, jobTitle: s.about.founder_title },
-    address: { '@type': 'PostalAddress', addressLocality: s.address, addressCountry: 'IN' },
-    sameAs: Object.values(s.social).filter((u) => /^https:\/\/.+\/.+/.test(u)), priceRange: '₹₹', currenciesAccepted: 'INR', paymentAccepted: 'UPI',
+    sameAs: Object.values(s.social).filter((u) => /^https:\/\/.+\/.+/.test(u)), currenciesAccepted: 'INR', paymentAccepted: 'UPI',
   };
   const ld = [org, ...(meta.jsonld ?? [])];
   const festival = s.festival_theme !== 'none' ? ` theme-${e(s.festival_theme)}` : '';
@@ -84,8 +95,8 @@ export function layout(s: Settings, cats: Category[], banners: Record<string, un
 <link rel="canonical" href="${e(url)}">
 ${meta.noindex ? '<meta name="robots" content="noindex, follow">' : '<meta name="robots" content="index, follow, max-image-preview:large">'}
 <meta property="og:type" content="${e(meta.type ?? 'website')}"><meta property="og:site_name" content="${e(s.brand_name)}"><meta property="og:locale" content="en_IN">
-<meta property="og:title" content="${e(meta.title)}"><meta property="og:description" content="${e(meta.description)}"><meta property="og:url" content="${e(url)}"><meta property="og:image" content="${e(img)}">
-<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${e(meta.title)}"><meta name="twitter:description" content="${e(meta.description)}"><meta name="twitter:image" content="${e(img)}">
+<meta property="og:title" content="${e(meta.title)}"><meta property="og:description" content="${e(meta.description)}"><meta property="og:url" content="${e(url)}">${img ? `<meta property="og:image" content="${e(img)}">` : ''}
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${e(meta.title)}"><meta name="twitter:description" content="${e(meta.description)}">${img ? `<meta name="twitter:image" content="${e(img)}">` : ''}
 <link rel="icon" href="${e(s.favicon || '/favicon.svg')}">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
 <link rel="preload" href="/fonts/cormorant-500.woff2" as="font" type="font/woff2" crossorigin>
@@ -100,7 +111,7 @@ ${announcement ? `<div class="announce" style="${announcement.bg ? `--a-bg:${e(a
 <header class="hdr" id="hdr">
   <div class="hdr-in">
     <button class="icon-btn only-m" data-open="menu" aria-label="Open menu">${icon('menu')}</button>
-    <a href="/" class="logo" aria-label="${e(s.brand_name)} home">${s.logo ? `<img src="${e(s.logo)}" alt="${e(s.brand_name)}" height="40">` : `<span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span><span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span>`}</a>
+    <a href="/" class="logo" aria-label="${e(s.brand_name)}">${s.logo ? `<img src="${e(s.logo)}" alt="${e(s.brand_name)}" height="40">` : `<span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span>&#32;<span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span>`}</a>
     <nav class="nav only-d" aria-label="Main">
       <div class="nav-item has-mega"><a href="/shop">Shop</a>
         <div class="mega"><div class="mega-in">
@@ -121,11 +132,10 @@ ${announcement ? `<div class="announce" style="${announcement.bg ? `--a-bg:${e(a
 <main id="main">${body}</main>
 <footer class="ftr">
   <div class="ftr-in">
-    <div class="ftr-brand">
-      <a href="/" class="logo logo-light"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span><span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span></a>
+      <div class="ftr-brand">
+      <a href="/" class="logo logo-light"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span>&#32;<span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span></a>
       <p>${e(s.tagline)}. Founded in ${e(s.about.founded_year)} by ${e(s.about.founder_name)}.</p>
-      <p class="ftr-follow">Follow us for new drops & styling ideas</p>
-      ${socialLinks(s, 'social social-light')}
+      ${hasSocialLinks(s) ? `<p class="ftr-follow">Find ${e(s.brand_name)} on social</p>${socialLinks(s, 'social social-light')}` : ''}
     </div>
     <div><h2 class="ftr-h">Shop</h2><ul>${top.slice(0, 8).map((c) => `<li><a href="/c/${e(c.slug)}">${e(c.name)}</a></li>`).join('')}</ul></div>
     <div><h2 class="ftr-h">Help</h2><ul><li><a href="/faq">FAQs</a></li><li><a href="/page/shipping-returns">Shipping & returns</a></li><li><a href="/page/care-guide">Jewellery care</a></li><li><a href="/page/size-guide">Size guide</a></li><li><a href="/contact">Contact us</a></li><li><a href="/track">Track order</a></li></ul></div>
@@ -150,11 +160,11 @@ ${ribbon ? `<div class="ribbon-data" hidden data-ribbon="${e(ribbon.text)}"></di
 
 <div class="scrim" data-scrim hidden></div>
 <aside class="drawer drawer-left" id="menu" aria-label="Menu" aria-hidden="true">
-  <div class="drawer-hd"><span class="logo"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span></span><button class="icon-btn" data-close aria-label="Close menu">${icon('close')}</button></div>
+  <div class="drawer-hd"><span class="logo"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span>&#32;</span><button class="icon-btn" data-close aria-label="Close menu">${icon('close')}</button></div>
   <div class="drawer-body">
     <p class="eyebrow">Shop by category</p>
     <ul class="menu-cats">${top.map((c) => `<li><a href="/c/${e(c.slug)}"><img src="${e(c.image)}" alt="" width="44" height="44" loading="lazy"><span>${e(c.name)}</span>${icon('chevron')}</a></li>`).join('')}</ul>
-    <ul class="menu-links"><li><a href="/shop?sort=new">New arrivals</a></li><li><a href="/shop?sort=popular">Bestsellers</a></li><li><a href="/shop?sort=discount">Offers</a></li><li><a href="/about">Our story</a></li><li><a href="/account">My account & orders</a></li><li><a href="/contact">Contact</a></li><li><a href="/faq">FAQs</a></li></ul>
+    <ul class="menu-links"><li><a href="/shop?sort=new">New arrivals</a></li><li><a href="/shop?sort=popular">Popular designs</a></li><li><a href="/shop?sort=discount">Offers</a></li><li><a href="/about">Our story</a></li><li><a href="/account">My account & orders</a></li><li><a href="/contact">Contact</a></li><li><a href="/faq">FAQs</a></li></ul>
     ${socialLinks(s)}
   </div>
 </aside>

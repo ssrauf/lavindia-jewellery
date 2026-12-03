@@ -1,39 +1,54 @@
-# CI/CD: test on every push/PR; deploy to Cloudflare Pages on push to main (preview for other branches).
-# One-time setup: GitHub repo → Settings → Secrets and variables → Actions → New repository secret
-#   CLOUDFLARE_API_TOKEN  = token with "Cloudflare Pages: Edit" + "D1: Edit" (My Profile → API Tokens → Create)
-#   CLOUDFLARE_ACCOUNT_ID = 04515bb2c926c0f51dbe1b4e52738a97
 name: Build & deploy
 on:
   push:
   pull_request:
   workflow_dispatch:
+permissions:
+  contents: read
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: lavindia-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      deployments: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --no-audit --no-fund
-      - run: npm test
-      - run: npm run build
-      - name: Deploy to Cloudflare Pages
-        if: github.event_name != 'pull_request' && env.CF_TOKEN != ''
+          cache-dependency-path: |
+            package-lock.json
+            apps/admin/package-lock.json
+      - run: npm ci && npm ci --prefix apps/admin
+      - run: npm audit && npm audit --prefix apps/admin
+      - run: npm run lint && npm run format:check
+      - run: npm run typecheck
+      - run: npm run build && npm test
+      - name: Check deployment contents
+        run: |
+          test -s dist/_worker.js && test -s dist/_routes.json && test -s dist/_headers
+          test -s dist/admin/index.html && test -s dist/offline.html
+          ! find dist -type f \( -name '*.sql' -o -name '*.map' -o -name '.dev.vars' \) | grep .
+      - name: Verify the built store and merchant workflows on disposable local D1
+        timeout-minutes: 12
         env:
-          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          QA_ARTIFACT_DIR: ${{ runner.temp }}/lavindia-browser
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa-venv"
+          source "$RUNNER_TEMP/qa-venv/bin/activate"
+          python -m pip install --disable-pip-version-check 'playwright==1.64.1'
+          python -m playwright install --with-deps chromium
+          bash tests/qa/local-browser-gate.sh
+      - name: Deploy a verified trusted revision
+        if: github.event_name != 'pull_request'
+        env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler pages deploy dist --project-name lavindia-jewellery --branch "${GITHUB_REF_NAME}" --commit-hash "${GITHUB_SHA}" --commit-message "$(git log -1 --pretty=%s)"
-      - name: Skip deploy (no Cloudflare token yet)
-        if: github.event_name != 'pull_request' && env.CF_TOKEN == ''
-        env:
-          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: echo "::notice::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repo secrets to enable automatic deploys."
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo '### Build verified; deployment skipped (missing GitHub Actions secrets).' >> "$GITHUB_STEP_SUMMARY"
+            echo '::notice::No deployment: configure both Cloudflare Actions secrets.'
+            exit 0
+          fi
+          npx --no-install wrangler pages deploy dist --project-name lavindia-jewellery --branch "$GITHUB_REF_NAME" --commit-hash "$GITHUB_SHA"

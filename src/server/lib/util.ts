@@ -8,6 +8,7 @@ export interface Env {
   ADMIN_EMAIL?: string;
   ADMIN_PASSWORD_HASH?: string; // pbkdf2$<iter>$<saltB64>$<hashB64>
   SESSION_SECRET?: string;
+  PUBLIC_SITE_URL?: string;
 }
 
 export const nowIso = () => new Date().toISOString();
@@ -55,4 +56,17 @@ export const inr = (n: number) => '₹' + Math.round(n).toLocaleString('en-IN');
 export function normalizeCodeQuery(q: string): string | null {
   const m = q.trim().toUpperCase().match(/^(?:JW[-\s]?)?(\d{5})$/);
   return m ? `JW-${m[1]}` : null;
+}
+
+const DEFAULT_SITE_ORIGIN = 'https://lavindia-jewellery.pages.dev';
+
+export function trustedOrigin(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return DEFAULT_SITE_ORIGIN;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) return DEFAULT_SITE_ORIGIN;
+    return url.origin;
+  } catch {
+    return DEFAULT_SITE_ORIGIN;
+  }
 }

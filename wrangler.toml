@@ -8,3 +8,10 @@ binding = "DB"
 database_name = "bhavana-db"
 database_id = "fd564f97-7050-4f5c-992a-f0819f764f3e"
 migrations_dir = "db/migrations"
+
+# Branch previews must never read or write customer orders in production.
+[[env.preview.d1_databases]]
+binding = "DB"
+database_name = "lavindia-preview"
+database_id = "bcfa2af3-7f2d-46e3-83cd-b0aaa5dc2e05"
+migrations_dir = "db/migrations"

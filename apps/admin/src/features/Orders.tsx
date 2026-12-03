@@ -1,0 +1,72 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Divider, Drawer,
+  FormControl, InputLabel, MenuItem, Select, Snackbar, Stack, Step, StepLabel, Stepper,
+  Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
+} from '@mui/material';
+import { Close, Download, Print, Refresh, Save, WhatsApp } from '@mui/icons-material';
+import { api, save, type Order, type OrderStatus } from '../api/client';
+
+const STATUSES: OrderStatus[] = ['Pending', 'Paid', 'Packed', 'Shipped', 'Delivered', 'Cancelled'];
+const FLOW: OrderStatus[] = ['Pending', 'Paid', 'Packed', 'Shipped', 'Delivered'];
+const EXPORT_CAP = 1000;
+type OrderPage = { items: Order[]; total: number; page: number; pages: number };
+
+function Panel({ children }: { children: React.ReactNode }) { return <Card><CardContent sx={{ p: { xs: 2, md: 3 }, '&:last-child': { pb: { xs: 2, md: 3 } } }}>{children}</CardContent></Card>; }
+const money = (value: number) => `₹${Number(value || 0).toLocaleString('en-IN')}`;
+const csvEscape = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""').replace(/[\r\n]+/g, ' ')}"`;
+const digits = (value: string) => { const raw = value.replace(/\D/g, ''); return raw.startsWith('0') ? `91${raw.slice(1)}` : raw.startsWith('91') ? raw : `91${raw}`; };
+function safeText(value: unknown) { return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] || char)); }
+function printOrder(order: Order, mode: 'invoice' | 'label') {
+  const popup = window.open('', '_blank', 'width=820,height=900'); if (!popup) return;
+  popup.opener = null;
+  const address = order.address || {};
+  const addressText = [address.line1, address.line2, address.landmark, address.city, address.state, address.pin].filter(Boolean).join(', ');
+  const items = order.items.map((item) => `<tr><td>${safeText(item.name)}<br><small>${safeText(item.code)}${item.variant ? ` · ${safeText(item.variant)}` : ''}</small></td><td>${item.qty}</td><td>${safeText(money(item.line_total))}</td></tr>`).join('');
+  popup.document.write(`<!doctype html><html><head><title>${safeText(order.order_no)} ${mode}</title><style>body{font:14px Arial,sans-serif;color:#241824;max-width:760px;margin:32px auto;padding:0 20px}h1{font-size:24px;margin:0 0 6px}h2{font-size:16px;border-bottom:1px solid #ddd;padding-bottom:6px;margin-top:28px}p{line-height:1.45}table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border-bottom:1px solid #ddd;padding:9px 5px;text-align:left}th:nth-child(2),td:nth-child(2){text-align:center;width:70px}th:last-child,td:last-child{text-align:right}small{color:#76566d}.meta{color:#76566d}.label{border:2px solid #241824;padding:24px;margin-top:24px}.no-print{margin-top:24px}@media print{.no-print{display:none}}</style></head><body>${mode === 'label' ? `<div class="label"><h1>SHIP TO</h1><h2>${safeText(order.customer.name)}</h2><p>${safeText(addressText)}</p><p><strong>Phone:</strong> ${safeText(order.customer.phone)}</p><p><strong>Order:</strong> ${safeText(order.order_no)}</p></div>` : `<h1>Lavindia Jewellery</h1><div class="meta">Invoice · ${safeText(order.order_no)} · ${safeText(new Date(order.created_at).toLocaleString('en-IN'))}</div><h2>Customer</h2><p><strong>${safeText(order.customer.name)}</strong><br>${safeText(order.customer.phone)}${order.customer.email ? `<br>${safeText(order.customer.email)}` : ''}<br>${safeText(addressText)}</p><h2>Items</h2><table><thead><tr><th>Item</th><th>Qty</th><th>Amount</th></tr></thead><tbody>${items}</tbody></table><p style="text-align:right"><strong>Subtotal:</strong> ${safeText(money(order.subtotal))}<br>Discount: ${safeText(money(order.discount))}<br>Shipping: ${safeText(money(order.shipping))}<br><strong>Total: ${safeText(money(order.total))}</strong></p><p><strong>Status:</strong> ${safeText(order.status)}${order.tracking ? ` · <strong>Tracking:</strong> ${safeText(order.tracking)}` : ''}</p>`}<button class="no-print" onclick="window.print()">Print</button></body></html>`);
+  popup.document.close(); popup.focus();
+}
+
+export default function Orders() {
+  const [data, setData] = useState<OrderPage | null>(null);
+  const [query, setQuery] = useState(''); const [search, setSearch] = useState(''); const [status, setStatus] = useState(''); const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<Order | null>(null); const [notes, setNotes] = useState(''); const [tracking, setTracking] = useState('');
+  const [loading, setLoading] = useState(false); const [exporting, setExporting] = useState(false); const [message, setMessage] = useState('');
+  const load = useCallback(async () => {
+    setLoading(true); const params = new URLSearchParams({ page: String(page), limit: '25' }); if (status) params.set('status', status); if (search.trim()) params.set('q', search.trim());
+    try { setData(await api<OrderPage>(`/api/admin/orders?${params}`)); } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not load orders.'); } finally { setLoading(false); }
+  }, [page, search, status]);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (selected) { setNotes(selected.notes || ''); setTracking(selected.tracking || ''); } }, [selected]);
+  const updateSelected = (order: Order) => { setSelected(order); setData((current) => current ? { ...current, items: current.items.map((item) => item.id === order.id ? order : item) } : current); };
+  async function updateStatus(next: string) {
+    if (!selected || !STATUSES.includes(next as OrderStatus)) return;
+    try { updateSelected(await save<Order>(`/api/admin/orders/${selected.id}`, { status: next }, 'PUT')); setMessage('Order status updated.'); }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'Could not update order.'); }
+  }
+  async function saveDetails() {
+    if (!selected) return;
+    try { updateSelected(await save<Order>(`/api/admin/orders/${selected.id}`, { notes, tracking }, 'PUT')); setMessage('Order notes and tracking saved.'); }
+    catch (error) { setMessage(error instanceof Error ? error.message : 'Could not save order details.'); }
+  }
+  async function exportCsv() {
+    setExporting(true);
+    try {
+      const params = new URLSearchParams({ page: '1', limit: '200' }); if (status) params.set('status', status); if (search.trim()) params.set('q', search.trim());
+      const first = await api<OrderPage>(`/api/admin/orders?${params}`);
+      if (first.total > EXPORT_CAP) { setMessage(`Export capped at ${EXPORT_CAP} orders. Narrow the search or status filter before exporting.`); return; }
+      const all = [...first.items];
+      for (let next = 2; next <= first.pages; next += 1) { const pageData = await api<OrderPage>(`/api/admin/orders?${new URLSearchParams({ page: String(next), limit: '200', ...(status ? { status } : {}), ...(search.trim() ? { q: search.trim() } : {}) })}`); all.push(...pageData.items); }
+      const rows = [['Order number', 'Created', 'Status', 'Customer', 'Phone', 'City', 'PIN', 'Total', 'Tracking'], ...all.map((order) => [order.order_no, order.created_at, order.status, order.customer.name, order.customer.phone, order.address.city, order.address.pin, order.total, order.tracking])];
+      const blob = new Blob([rows.map((row) => row.map(csvEscape).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `lavindia-orders-${new Date().toISOString().slice(0, 10)}.csv`; link.click(); URL.revokeObjectURL(url); setMessage(`Exported ${all.length} orders. Customer fields are limited to the current filtered result.`);
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not export orders.'); } finally { setExporting(false); }
+  }
+  const currentStep = selected ? FLOW.indexOf(selected.status) : -1;
+  return <>
+    <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} gap={2} sx={{ mb: 3 }}><Box><Typography variant="h4">Orders</Typography><Typography color="text.secondary">Search every order, move it through safe transitions, and print fulfilment documents.</Typography></Box><Stack direction="row" gap={1}><Button variant="outlined" startIcon={<Download />} onClick={() => void exportCsv()} disabled={exporting}>{exporting ? 'Preparing…' : `Export CSV (max ${EXPORT_CAP})`}</Button><Button variant="outlined" startIcon={<Refresh />} onClick={() => void load()}>Refresh</Button></Stack></Stack>
+    <Panel><Stack direction={{ xs: 'column', md: 'row' }} gap={1.5} sx={{ mb: 2 }}><TextField fullWidth label="Search order, name or phone" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { setPage(1); setSearch(query); } }} /><FormControl sx={{ minWidth: 180 }}><InputLabel>Status</InputLabel><Select label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><MenuItem value="">All statuses</MenuItem>{STATUSES.map((item) => <MenuItem key={item} value={item}>{item}</MenuItem>)}</Select></FormControl><Button variant="contained" onClick={() => { setPage(1); setSearch(query); }}>Search</Button></Stack>{loading ? <Stack alignItems="center" sx={{ py: 6 }}><CircularProgress color="secondary" /></Stack> : data?.items.length ? <Table size="small"><TableHead><TableRow><TableCell>Order</TableCell><TableCell>Customer</TableCell><TableCell>Total</TableCell><TableCell>Status</TableCell><TableCell>Date</TableCell></TableRow></TableHead><TableBody>{data.items.map((order) => <TableRow key={order.id} hover onClick={() => setSelected(order)} sx={{ cursor: 'pointer' }}><TableCell><Typography fontWeight={700}>{order.order_no}</Typography><Typography variant="caption" color="text.secondary">{order.items.length} line item{order.items.length === 1 ? '' : 's'}</Typography></TableCell><TableCell>{order.customer.name}<Typography display="block" variant="caption" color="text.secondary">{order.customer.phone}</Typography></TableCell><TableCell>{money(order.total)}</TableCell><TableCell><Chip size="small" label={order.status} color={order.status === 'Delivered' ? 'success' : order.status === 'Cancelled' ? 'error' : order.status === 'Pending' ? 'warning' : 'info'} /></TableCell><TableCell>{new Date(order.created_at).toLocaleDateString('en-IN')}</TableCell></TableRow>)}</TableBody></Table> : <Alert severity="info">No orders match this view.</Alert>}
+      {data && <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mt: 2 }}><Typography variant="body2" color="text.secondary">{data.total} order{data.total === 1 ? '' : 's'} · page {data.page} of {data.pages}</Typography><Stack direction="row" gap={1}><Button disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</Button><Button disabled={page >= data.pages} onClick={() => setPage((value) => value + 1)}>Next</Button></Stack></Stack>}</Panel>
+    <Drawer anchor="right" open={!!selected} onClose={() => setSelected(null)} PaperProps={{ sx: { width: { xs: '100%', sm: 520 }, p: { xs: 2, sm: 3 } } }}><Stack direction="row" justifyContent="space-between" alignItems="center"><Box><Typography variant="h5">{selected?.order_no}</Typography><Typography variant="caption" color="text.secondary">{selected && new Date(selected.created_at).toLocaleString('en-IN')}</Typography></Box><Button aria-label="Close order" onClick={() => setSelected(null)}><Close /></Button></Stack>{selected && <Stack gap={2} sx={{ mt: 3 }}><Stepper activeStep={currentStep} alternativeLabel>{FLOW.map((item) => <Step key={item}><StepLabel>{item}</StepLabel></Step>)}</Stepper>{selected.status === 'Cancelled' && <Alert severity="error">Cancelled orders cannot re-enter the fulfilment flow.</Alert>}<FormControl fullWidth><InputLabel>Update status</InputLabel><Select label="Update status" value={selected.status} onChange={(e) => void updateStatus(e.target.value)}>{STATUSES.map((item) => <MenuItem key={item} value={item}>{item}</MenuItem>)}</Select></FormControl><Box><Typography fontWeight={700}>{selected.customer.name}</Typography><Typography color="text.secondary">{selected.customer.phone}{selected.customer.email ? ` · ${selected.customer.email}` : ''}</Typography><Typography variant="body2" sx={{ mt: .5 }}>{[selected.address.line1, selected.address.line2, selected.address.city, selected.address.state, selected.address.pin].filter(Boolean).join(', ')}</Typography></Box><Divider />{selected.items.map((item) => <Stack key={`${item.code}-${item.variant}`} direction="row" gap={1.5} alignItems="center"><Box sx={{ width: 48, height: 48, bgcolor: 'primary.light', borderRadius: 1, overflow: 'hidden' }}>{item.image && <Box component="img" src={item.image} alt="" sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />}</Box><Box sx={{ flex: 1 }}><Typography fontWeight={600}>{item.name}</Typography><Typography variant="caption" color="text.secondary">{item.code}{item.variant ? ` · ${item.variant}` : ''} · Qty {item.qty}</Typography></Box><Typography>{money(item.line_total)}</Typography></Stack>)}<Stack direction="row" justifyContent="space-between"><Typography fontWeight={700}>Total</Typography><Typography fontWeight={700}>{money(selected.total)}</Typography></Stack><TextField label="Internal notes" value={notes} onChange={(e) => setNotes(e.target.value)} multiline minRows={3} inputProps={{ maxLength: 2000 }} /><TextField label="Tracking / AWB" value={tracking} onChange={(e) => setTracking(e.target.value)} inputProps={{ maxLength: 120 }} /><Button variant="contained" startIcon={<Save />} onClick={() => void saveDetails()}>Save notes & tracking</Button><Stack direction={{ xs: 'column', sm: 'row' }} gap={1}><Button fullWidth component="a" href={`https://wa.me/${digits(selected.customer.phone)}`} target="_blank" rel="noreferrer" variant="outlined" startIcon={<WhatsApp />}>Reply on WhatsApp</Button><Button fullWidth variant="outlined" startIcon={<Print />} onClick={() => printOrder(selected, 'invoice')}>Print invoice</Button><Button fullWidth variant="outlined" startIcon={<Print />} onClick={() => printOrder(selected, 'label')}>Print label</Button></Stack></Stack>}</Drawer>
+    <Snackbar open={!!message} autoHideDuration={5000} onClose={() => setMessage('')} message={message} />
+  </>;
+}

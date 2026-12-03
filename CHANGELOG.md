@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/), versions follow SemVer.
 
+## [Unreleased]
+
+- P7: verified receipt-before-handoff and real `/track` links, strengthened the merchant import and editor acceptance fixtures, and corrected rendered contrast, link names, keyboard scrolling and checkout headings. Added an ephemeral Wrangler browser gate to CI and separate reproducible accessibility/Lighthouse checks. Test data and owner credentials are disposable; no production release.
+
+- P6: trusted canonical metadata and image sitemaps; public-organization schema; consistent static/Worker headers and validated media uploads. A user-agent name alone never authorizes a request. The Cloudflare zone controls are documented, not active on the existing `pages.dev` hostname.
+
+- P5: real, session-gated merchant app; product bulk tools and demo cleanup, CSV/XLSX/JSON imports/exports with dry run, banner preview and scheduling, orders/labels, audit and guarded reversion, private policy drafts, optional signed-in customer profiles. Scoped lint/format and two additive migrations. No production deployment.
+
+- P4: reprice from live SQL; validate variants, aggregate inventory and stacked coupons; atomically create pending orders with coupon claims. Paid/cancelled transitions guard stock. The full address message remains copyable and no longer persists in guest localStorage.
+
+- P3 follow-up: fix the footer wordmark contrast found by the real browser audit. A catalogue over the memory bound now probes one id and remembers the SQL fallback for 30 seconds instead of repeatedly loading 2,001 full product records. No change to checkout or production data.
+
+- P3: bounded typo-tolerant search and more filters, explicit demo labels, verified-only social links, safer mobile navigation, keyboard focus and contrast, plus four-viewport local browser checks.
+
+- P2: bounded catalogue reads for public routes with SQL overflow fallback, strict settings validation and customer-bound order tracking; added a 351-file image inventory and synthetic data regressions.
+
+- P1: split preview D1 from production; remove customer-triggered schema/seed installation and deployable SQL, route static assets directly, bound warm version reads to 7.5 seconds, replace the restricted chart library and add strict server/admin type checks. Both npm audits passed on 3 Dec UTC; 12 tests passed.
+
+- P0: revalidated the ten admin candidates, Spike rights, Cloudflare limits, release baseline and implementation plan. No production deployment.
+
 ## [1.0.0] — 2026-11-28
 
 ### Added

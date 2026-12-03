@@ -7,7 +7,11 @@ import { z } from 'zod';
 import type { Env } from '../lib/util';
 import { generateUniqueCode, slugify, parseJSON, randomId, nowIso } from '../lib/util';
 import { getSettings, saveSettings, mapProduct, PRODUCT_SELECT, audit, getCategories } from '../lib/data';
-import { createSession, readSession, destroySession, verifyPassword, verifyGoogleToken, rateLimit, clientIp, hashPassword, type SessionRow } from '../lib/security';
+import { invalidateCatalogRead } from '../lib/catalog-read';
+import { createSession, readSession, destroySession, verifyPassword, verifyGoogleToken, rateLimit, clientIp, hashPassword, validateMediaUpload, MAX_MEDIA_BYTES, type SessionRow } from '../lib/security';
+import { settingsPatchSchema, settingsSchema, mergeSettingsPatch } from '../lib/settings-validation';
+import { transitionOrder, type OrderTransitionInput } from '../lib/order-transition';
+import { MAX_IMPORT_ROWS, normalizeImportRow, productsToCsv, type ImportError } from '../lib/import-export';
 
 type Vars = { admin: SessionRow };
 export const adminApi = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -28,7 +32,11 @@ async function ensureOwner(env: Env) {
 adminApi.post('/login', async (c) => {
   const ip = clientIp(c);
   if (!(await rateLimit(c.env.DB, `alogin:${ip}`, 8, 900))) return c.json({ error: 'Too many login attempts. Try again in 15 minutes.' }, 429);
-  const body = (await c.req.json().catch(() => ({}))) as { email?: string; password?: string; credential?: string };
+  const origin = c.req.header('origin');
+  if (origin && origin !== new URL(c.req.url).origin) return c.json({error:'Sign-in origin not accepted.'}, 403);
+  const parsed = z.union([z.object({email:z.string().email().max(120),password:z.string().min(1).max(200)}).strict(), z.object({credential:z.string().min(1).max(4096)}).strict()]).safeParse(await c.req.json().catch(()=>null));
+  if (!parsed.success) return c.json({error:'Enter your email and password or use Google sign-in.'},400);
+  const body: {email?:string;password?:string;credential?:string} = parsed.data;
   await ensureOwner(c.env);
   let email = '';
   if (body.credential) {
@@ -64,8 +72,9 @@ adminApi.use('*', async (c, next) => {
   }
   c.set('admin', s);
   await next();
-  if (c.req.method !== 'GET' && c.res.status < 400) {
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.res.status < 400) {
     await c.env.DB.prepare("INSERT INTO settings (key, value) VALUES ('cache_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(Date.now())).run();
+    invalidateCatalogRead(c.env.DB);
   }
 });
 
@@ -221,10 +230,18 @@ adminApi.post('/products/:id{[0-9]+}/duplicate', async (c) => {
 });
 
 adminApi.post('/products/bulk', async (c) => {
-  const b = z.object({ ids: z.array(z.number().int()).min(1).max(500), action: z.enum(['publish', 'draft', 'delete', 'price_pct', 'move_category', 'stock']), value: z.number().optional() })
+  const b = z.object({ ids: z.array(z.coerce.number().int().positive()).min(1).max(500), action: z.enum(['publish', 'draft', 'delete', 'price_pct', 'move_category', 'stock']), value: z.coerce.number().optional() })
     .safeParse(await c.req.json().catch(() => null));
   if (!b.success) return c.json({ error: 'Invalid bulk action' }, 400);
-  const { ids, action, value } = b.data;
+  const ids = [...new Set(b.data.ids)];
+  const { action, value } = b.data;
+  if (action === 'price_pct' && (value === undefined || !Number.isInteger(value) || value < -90 || value > 500)) return c.json({ error: 'Price percentage must be a whole number from -90 to 500.' }, 400);
+  if (action === 'stock' && (value === undefined || !Number.isInteger(value) || value < 0 || value > 100000)) return c.json({ error: 'Stock must be a whole number from 0 to 100,000.' }, 400);
+  if (action === 'move_category' && (value === undefined || !Number.isInteger(value) || value < 1)) return c.json({ error: 'Choose a valid category.' }, 400);
+  if (action === 'move_category') {
+    const category = await c.env.DB.prepare('SELECT id FROM categories WHERE id = ?').bind(value).first<{ id: number }>();
+    if (!category) return c.json({ error: 'Category not found.' }, 400);
+  }
   const ph = ids.map(() => '?').join(',');
   let sql = ''; let args: unknown[] = [];
   switch (action) {
@@ -235,8 +252,8 @@ adminApi.post('/products/bulk', async (c) => {
       const pct = Math.max(-90, Math.min(500, value ?? 0));
       sql = `UPDATE products SET price = CAST(ROUND(price * (1 + ?/100.0)) AS INTEGER), mrp = MAX(mrp, CAST(ROUND(price * (1 + ?/100.0)) AS INTEGER)), updated_at=? WHERE id IN (${ph})`; args = [pct, pct, nowIso(), ...ids]; break;
     }
-    case 'move_category': if (!value) return c.json({ error: 'Choose a category' }, 400); sql = `UPDATE products SET category_id=?, updated_at=? WHERE id IN (${ph})`; args = [value, nowIso(), ...ids]; break;
-    case 'stock': sql = `UPDATE products SET stock=?, updated_at=? WHERE id IN (${ph})`; args = [Math.max(0, Math.floor(value ?? 0)), nowIso(), ...ids]; break;
+    case 'move_category': sql = `UPDATE products SET category_id=?, updated_at=? WHERE id IN (${ph})`; args = [value, nowIso(), ...ids]; break;
+    case 'stock': sql = `UPDATE products SET stock=?, updated_at=? WHERE id IN (${ph})`; args = [value, nowIso(), ...ids]; break;
   }
   const r = await c.env.DB.prepare(sql).bind(...args).run();
   await audit(c.env.DB, c.get('admin').email, `bulk_${action}`, 'product', ids.join(','), null, { value });
@@ -244,52 +261,102 @@ adminApi.post('/products/bulk', async (c) => {
 });
 
 // ---------- import / export ----------
-const splitList = (v: unknown): string[] => Array.isArray(v) ? v.map(String) : String(v ?? '').split('|').map((s) => s.trim()).filter(Boolean);
+type ImportBody = { rows?: unknown; dry_run?: boolean };
+type ValidImport = { row: number; code: string; existing: { id: number } | null; category_name: string; data: ProductInput };
 
 adminApi.post('/import', async (c) => {
-  const body = (await c.req.json().catch(() => null)) as { rows?: Record<string, unknown>[]; dry_run?: boolean } | null;
-  if (!body?.rows || !Array.isArray(body.rows)) return c.json({ error: 'No rows found' }, 400);
-  if (body.rows.length > 1000) return c.json({ error: 'Import up to 1000 rows at a time.' }, 400);
+  const body = (await c.req.json().catch(() => null)) as ImportBody | null;
+  if (!body || !Array.isArray(body.rows)) return c.json({ error: 'No rows found', row_count: 0, valid_rows: 0, errors: [] }, 400);
+  if (body.rows.length === 0) return c.json({ error: 'The import file contains no data rows.', row_count: 0, valid_rows: 0, errors: [] }, 400);
+  if (body.rows.length > MAX_IMPORT_ROWS) return c.json({ error: `This import has ${body.rows.length} rows. Upload at most ${MAX_IMPORT_ROWS} rows per batch; nothing was written.`, row_count: body.rows.length, valid_rows: 0, errors: [] }, 413);
+
   const cats = await getCategories(c.env.DB, false);
-  const catFor = (v: unknown) => { const s = String(v ?? '').trim().toLowerCase(); return cats.find((x) => x.slug === s || x.name.toLowerCase() === s || String(x.id) === s); };
-  const errors: { row: number; message: string }[] = [];
-  const preview: unknown[] = [];
-  let created = 0; let updated = 0;
-  for (let i = 0; i < body.rows.length; i++) {
-    const r = body.rows[i];
-    const code = String(r.code ?? '').trim().toUpperCase();
-    const existing = code ? await c.env.DB.prepare('SELECT id FROM products WHERE code = ?').bind(code).first<{ id: number }>() : null;
-    if (code && !/^JW-\d{5}$/.test(code)) { errors.push({ row: i + 2, message: `Invalid code "${code}" (expected JW-12345)` }); continue; }
-    const cat = r.category_id ? cats.find((x) => x.id === Number(r.category_id)) : catFor(r.category);
-    if (!cat) { errors.push({ row: i + 2, message: `Unknown category "${String(r.category ?? '')}"` }); continue; }
-    const imgs = Array.isArray(r.images) ? r.images : splitList(r.images).map((url) => ({ url, alt: String(r.name ?? '') }));
-    const parsed = productSchema.safeParse({
-      ...r, category_id: cat.id, tags: splitList(r.tags), badges: splitList(r.badges), images: imgs,
-      variants: Array.isArray(r.variants) ? r.variants : parseJSON(r.variants, []),
-      is_featured: ['1', 'true', 'yes'].includes(String(r.is_featured ?? '0').toLowerCase()) ? 1 : 0,
-      status: ['draft', 'published', 'scheduled'].includes(String(r.status)) ? r.status : 'draft',
-    });
-    if (!parsed.success) { errors.push({ row: i + 2, message: Object.entries(parsed.error.flatten().fieldErrors).map(([k, v]) => `${k}: ${v?.[0]}`).join('; ') }); continue; }
-    preview.push({ ...parsed.data, code: code || '(new code)', action: existing ? 'update' : 'create', category_name: cat.name });
-    if (body.dry_run) { existing ? updated++ : created++; continue; }
-    if (existing) {
-      const d = parsed.data;
-      await c.env.DB.prepare(`UPDATE products SET name=?, category_id=?, price=?, mrp=?, stock=?, material=?, purity=?, weight=?, dimensions=?, occasion=?, colour=?, description=?, care=?, tags=?, badges=?, images=?, status=?, is_featured=?, updated_at=? WHERE id=?`)
-        .bind(d.name, d.category_id, d.price, Math.max(d.mrp, d.price), d.stock, d.material, d.purity, d.weight, d.dimensions, d.occasion, d.colour, d.description, d.care, JSON.stringify(d.tags), JSON.stringify(d.badges), JSON.stringify(d.images), d.status, d.is_featured, nowIso(), existing.id).run();
-      updated++;
-    } else { await insertProduct(c.env.DB, parsed.data); created++; }
+  const catFor = (value: unknown) => {
+    const text = String(value ?? '').trim().toLowerCase();
+    return cats.find((x) => x.slug.toLowerCase() === text || x.name.toLowerCase() === text || String(x.id) === text);
+  };
+  const errors: ImportError[] = [];
+  const valid: ValidImport[] = [];
+  const seenCodes = new Set<string>();
+
+  for (let index = 0; index < body.rows.length; index += 1) {
+    const rowNumber = index + 2;
+    const raw = body.rows[index];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { errors.push({ row: rowNumber, message: 'Row must be an object with product columns.' }); continue; }
+    try {
+      const input = normalizeImportRow(raw as Record<string, unknown>);
+      const code = String(input.code ?? '');
+      if (code && !/^JW-\d{5}$/.test(code)) throw new Error(`Invalid code "${code}" (expected JW-12345).`);
+      if (code && seenCodes.has(code)) throw new Error(`Duplicate code "${code}" appears more than once in this batch.`);
+      if (code) seenCodes.add(code);
+      const name = String(input.name ?? '').trim();
+      if (!name) throw new Error('name is required.');
+      if (input.price === '' || input.price == null) throw new Error('price is required.');
+      if (input.mrp === '' || input.mrp == null) throw new Error('mrp is required.');
+      const category = (String(input.category_id ?? '').trim() ? cats.find((x) => x.id === Number(input.category_id)) : undefined) ?? catFor(input.category);
+      if (!category) throw new Error(`Unknown category "${String(input.category ?? input.category_id ?? '')}".`);
+      const parsed = productSchema.safeParse({ ...input, category_id: category.id });
+      if (!parsed.success) {
+        const fields = Object.entries(parsed.error.flatten().fieldErrors).map(([field, messages]) => `${field}: ${messages?.[0] ?? 'invalid'}`);
+        throw new Error(fields.join('; ') || 'Invalid product fields.');
+      }
+      const existing = code ? await c.env.DB.prepare('SELECT id FROM products WHERE code = ?').bind(code).first<{ id: number }>() : null;
+      if (code && !existing) throw new Error(`Code "${code}" does not exist. Clear code to create a new product.`);
+      valid.push({ row: rowNumber, code, existing, category_name: category.name, data: parsed.data });
+    } catch (error) {
+      errors.push({ row: rowNumber, message: error instanceof Error ? error.message : 'Invalid row.' });
+    }
   }
-  if (!body.dry_run) await audit(c.env.DB, c.get('admin').email, 'import', 'product', `${created}c/${updated}u`);
-  return c.json({ created, updated, errors, preview: preview.slice(0, 200) });
+
+  const created = valid.filter((item) => !item.existing).length;
+  const updated = valid.filter((item) => !!item.existing).length;
+  const preview = valid.map((item) => ({ ...item.data, code: item.code, action: item.existing ? 'update' : 'create', category_name: item.category_name, source_row: item.row }));
+  const response = { row_count: body.rows.length, valid_rows: valid.length, created, updated, errors, preview, can_commit: errors.length === 0 };
+  if (body.dry_run) return c.json(response);
+  if (errors.length) return c.json(response, 422);
+
+  // Every row was validated above. Build all writes first, then let D1 commit the batch atomically.
+  const reserved = new Set<string>(seenCodes);
+  const writes: D1PreparedStatement[] = [];
+  const now = nowIso();
+  for (const item of valid) {
+    const d = item.data;
+    if (item.existing) {
+      writes.push(c.env.DB.prepare(
+        `UPDATE products SET name=?, category_id=?, price=?, mrp=?, stock=?, material=?, purity=?, weight=?, dimensions=?, occasion=?, colour=?, description=?, care=?, tags=?, badges=?, images=?, variants=?, status=?, publish_at=?, is_featured=?, seo_title=?, seo_desc=?, updated_at=? WHERE id=?`,
+      ).bind(d.name, d.category_id, d.price, Math.max(d.mrp, d.price), d.stock, d.material, d.purity, d.weight, d.dimensions, d.occasion, d.colour, d.description, d.care, JSON.stringify(d.tags), JSON.stringify(d.badges), JSON.stringify(d.images), JSON.stringify(d.variants), d.status, d.publish_at ?? null, d.is_featured, d.seo_title, d.seo_desc, now, item.existing.id));
+    } else {
+      let code = item.code;
+      if (!code) {
+        code = await generateUniqueCode(c.env.DB);
+        while (reserved.has(code)) code = await generateUniqueCode(c.env.DB);
+        reserved.add(code);
+      }
+      const slug = await uniqueSlug(c.env.DB, d.name, code);
+      writes.push(c.env.DB.prepare(
+        `INSERT INTO products (code, slug, name, category_id, price, mrp, stock, material, purity, weight, dimensions, occasion, colour, description, care, tags, badges, images, variants, status, publish_at, is_featured, is_demo, seo_title, seo_desc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).bind(code, slug, d.name, d.category_id, d.price, Math.max(d.mrp, d.price), d.stock, d.material, d.purity, d.weight, d.dimensions, d.occasion, d.colour, d.description, d.care, JSON.stringify(d.tags), JSON.stringify(d.badges), JSON.stringify(d.images), JSON.stringify(d.variants), d.status, d.publish_at ?? null, d.is_featured, 0, d.seo_title, d.seo_desc));
+    }
+  }
+  await c.env.DB.batch(writes);
+  await audit(c.env.DB, c.get('admin').email, 'import', 'product', `${created}c/${updated}u`);
+  return c.json(response);
 });
 
 adminApi.get('/export', async (c) => {
   const q = c.req.query(); const where: string[] = ['1=1']; const args: unknown[] = [];
-  if (q.category_id) { where.push('(p.category_id = ? OR c.parent_id = ?)'); args.push(Number(q.category_id), Number(q.category_id)); }
-  if (q.status) { where.push('p.status = ?'); args.push(q.status); }
-  if (q.ids) { const ids = q.ids.split(',').map(Number).filter(Boolean).slice(0, 1000); if (ids.length) { where.push(`p.id IN (${ids.map(() => '?').join(',')})`); args.push(...ids); } }
-  const { results } = await c.env.DB.prepare(`${PRODUCT_SELECT} WHERE ${where.join(' AND ')} ORDER BY p.id LIMIT 5000`).bind(...args).all();
-  return c.json({ items: (results ?? []).map((r) => mapProduct(r as Record<string, unknown>)) });
+  if (q.category_id && /^\d+$/.test(q.category_id)) { where.push('(p.category_id = ? OR c.parent_id = ?)'); args.push(Number(q.category_id), Number(q.category_id)); }
+  if (q.status && ['draft', 'published', 'scheduled'].includes(q.status)) { where.push('p.status = ?'); args.push(q.status); }
+  if (q.q?.trim()) { const like = `%${q.q.trim().slice(0, 80)}%`; where.push('(p.name LIKE ? OR p.code LIKE ? OR p.tags LIKE ?)'); args.push(like, like, like); }
+  if (q.code?.trim()) { where.push('p.code = ?'); args.push(q.code.trim().toUpperCase()); }
+  if (q.ids) {
+    const ids = [...new Set(q.ids.split(',').map(Number).filter((id) => Number.isInteger(id) && id > 0))];
+    if (ids.length > 500) return c.json({ error: 'Select at most 500 products for a single export.' }, 400);
+    if (ids.length) { where.push('p.id IN (SELECT value FROM json_each(?))'); args.push(JSON.stringify(ids)); }
+  }
+  const { results } = await c.env.DB.prepare(`${PRODUCT_SELECT} WHERE ${where.join(' AND ')} ORDER BY p.id`).bind(...args).all();
+  const items = (results ?? []).map((r) => mapProduct(r as Record<string, unknown>));
+  return c.json({ items, total: items.length, truncated: false, csv: productsToCsv(items as unknown as Record<string, unknown>[]) });
 });
 
 // ---------- categories ----------
@@ -419,18 +486,16 @@ adminApi.put('/orders/:id{[0-9]+}', async (c) => {
   const p = z.object({ status: z.enum(['Pending', 'Paid', 'Packed', 'Shipped', 'Delivered', 'Cancelled']).optional(), notes: z.string().max(2000).optional(), tracking: z.string().max(120).optional() })
     .safeParse(await c.req.json().catch(() => null));
   if (!p.success) return c.json({ error: 'Invalid update' }, 400);
-  const before = await c.env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<Record<string, unknown>>();
-  if (!before) return c.json({ error: 'Not found' }, 404);
-  const d = { status: p.data.status ?? before.status, notes: p.data.notes ?? before.notes, tracking: p.data.tracking ?? before.tracking };
-  // stock: decrement when an order is first marked Paid, restore if a paid order is cancelled
-  const stockStmts: D1PreparedStatement[] = [];
-  const items = parseJSON<{ code: string; qty: number }[]>(before.items, []);
-  const wasCommitted = ['Paid', 'Packed', 'Shipped', 'Delivered'].includes(String(before.status));
-  const nowCommitted = ['Paid', 'Packed', 'Shipped', 'Delivered'].includes(String(d.status));
-  if (!wasCommitted && nowCommitted) for (const it of items) stockStmts.push(c.env.DB.prepare('UPDATE products SET stock = MAX(0, stock - ?) WHERE code = ?').bind(it.qty, it.code));
-  if (wasCommitted && d.status === 'Cancelled') for (const it of items) stockStmts.push(c.env.DB.prepare('UPDATE products SET stock = stock + ? WHERE code = ?').bind(it.qty, it.code));
-  await c.env.DB.batch([c.env.DB.prepare('UPDATE orders SET status=?, notes=?, tracking=?, updated_at=? WHERE id=?').bind(d.status, d.notes, d.tracking, nowIso(), id), ...stockStmts]);
-  await audit(c.env.DB, c.get('admin').email, 'update', 'order', String(before.order_no), { status: before.status }, d);
+  const input: OrderTransitionInput = { id, status: p.data.status, notes: p.data.notes, tracking: p.data.tracking };
+  const result = await transitionOrder(c.env.DB, input);
+  if (!result.ok) {
+    const status = result.code === 'NOT_FOUND' ? 404 : result.code === 'INVALID_ITEMS' || result.code === 'INVALID_TRANSITION' || result.code === 'MISSING_SKU' || result.code === 'INSUFFICIENT_STOCK' || result.code === 'CONFLICT' ? 409 : 400;
+    return c.json({ error: result.message, code: result.code }, status);
+  }
+  if (result.changed) {
+    await audit(c.env.DB, c.get('admin').email, 'update', 'order', String(result.order.order_no),
+      { status: result.previousStatus }, { status: result.status, fields: result.changedFields });
+  }
   const r = await c.env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
   return c.json(mapOrder(r));
 });
@@ -438,49 +503,66 @@ adminApi.put('/orders/:id{[0-9]+}', async (c) => {
 // ---------- settings & pages ----------
 adminApi.get('/settings', async (c) => c.json(await getSettings(c.env.DB)));
 adminApi.put('/settings', async (c) => {
-  const patch = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!patch || typeof patch !== 'object') return c.json({ error: 'Invalid settings' }, 400);
-  if ('whatsapp_number' in patch) patch.whatsapp_number = String(patch.whatsapp_number).replace(/\D/g, '').slice(0, 15);
-  if (JSON.stringify(patch).length > 100_000) return c.json({ error: 'Settings too large' }, 413);
+  if (c.get('admin').role !== 'owner') return c.json({error:'Only the owner may change payment, identity or store settings.'},403);
+  const raw = await c.req.json().catch(() => null);
+  if (raw && JSON.stringify(raw).length > 100_000) return c.json({ error: 'Settings too large' }, 413);
+  const parsed = settingsPatchSchema.safeParse(raw);
+  if (!parsed.success) return c.json({ error: 'Invalid settings', details: parsed.error.flatten() }, 400);
   const before = await getSettings(c.env.DB);
-  await saveSettings(c.env.DB, patch);
+  const current = settingsSchema.safeParse(before);
+  if (!current.success) return c.json({ error: 'Stored settings are invalid; nothing was changed.' }, 500);
+  const merged = settingsSchema.safeParse(mergeSettingsPatch(current.data, parsed.data));
+  if (!merged.success) return c.json({ error: 'Invalid settings', details: merged.error.flatten() }, 400);
+  await saveSettings(c.env.DB, parsed.data);
   const after = await getSettings(c.env.DB);
-  await audit(c.env.DB, c.get('admin').email, 'update', 'settings', Object.keys(patch).join(','), before, after);
+  await audit(c.env.DB, c.get('admin').email, 'update', 'settings', Object.keys(parsed.data).join(','), before, after);
   return c.json(after);
 });
 
+const draftPageInput = z.object({title:z.string().trim().min(2).max(120), body_html:z.string().max(100_000)}).strict();
+adminApi.get('/pages/:slug/draft', async c => {
+  const slug = c.req.param('slug'); if (!/^[a-z0-9-]{2,40}$/.test(slug)) return c.json({error:'Invalid page'},400);
+  const draft = await c.env.DB.prepare('SELECT slug,title,body_html,updated_at FROM page_drafts WHERE slug=?').bind(slug).first();
+  return c.json({draft});
+});
+adminApi.put('/pages/:slug/draft', async c => {
+  const slug = c.req.param('slug'); const p = draftPageInput.safeParse(await c.req.json().catch(()=>null));
+  if (!/^[a-z0-9-]{2,40}$/.test(slug) || !p.success) return c.json({error:'Invalid page draft'},400);
+  const r = await c.env.DB.prepare(`INSERT INTO page_drafts(slug,title,body_html,updated_at,actor) SELECT slug,?,?,?,? FROM pages WHERE slug=? ON CONFLICT(slug) DO UPDATE SET title=excluded.title,body_html=excluded.body_html,updated_at=excluded.updated_at,actor=excluded.actor`).bind(p.data.title,sanitizeHtml(p.data.body_html),nowIso(),c.get('admin').email,slug).run();
+  if (!r.meta.changes) return c.json({error:'Page not found'},404);
+  await audit(c.env.DB,c.get('admin').email,'save_draft','page',slug);
+  return c.json({ok:true});
+});
 adminApi.get('/pages', async (c) => { const { results } = await c.env.DB.prepare('SELECT * FROM pages ORDER BY slug').all(); return c.json(results ?? []); });
 adminApi.put('/pages/:slug', async (c) => {
   const slug = c.req.param('slug');
   if (!/^[a-z0-9-]{2,40}$/.test(slug)) return c.json({ error: 'Invalid page' }, 400);
   const p = z.object({ title: z.string().min(2).max(120), body_html: z.string().max(100_000) }).safeParse(await c.req.json().catch(() => null));
   if (!p.success) return c.json({ error: 'Invalid page content' }, 400);
+  const before = await c.env.DB.prepare('SELECT slug, title, body_html, updated_at FROM pages WHERE slug = ?').bind(slug).first<Record<string, unknown>>();
   const r = await c.env.DB.prepare('INSERT INTO pages (slug, title, body_html, updated_at) VALUES (?,?,?,?) ON CONFLICT(slug) DO UPDATE SET title=excluded.title, body_html=excluded.body_html, updated_at=excluded.updated_at RETURNING *')
     .bind(slug, p.data.title, sanitizeHtml(p.data.body_html), nowIso()).first();
-  await audit(c.env.DB, c.get('admin').email, 'update', 'page', slug);
+  await audit(c.env.DB, c.get('admin').email, 'update', 'page', slug, before, r);
   return c.json(r);
 });
 
-// ---------- media (D1-stored, magic-byte checked) ----------
-function sniff(b: Uint8Array): string | null {
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
-  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
-  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70 && String.fromCharCode(b[8], b[9], b[10], b[11]).startsWith('avi')) return 'image/avif';
-  return null;
-}
+// ---------- media (D1-stored, allowlisted MIME + byte signature checked) ----------
 adminApi.post('/media', async (c) => {
-  if (!(await rateLimit(c.env.DB, `upload:${c.get('admin').email}`, 120, 600))) return c.json({ error: 'Upload limit reached, try again shortly.' }, 429);
+  const adminEmail = c.get('admin').email;
+  const ip = clientIp(c);
+  if (!(await rateLimit(c.env.DB, `upload-ip:${ip}`, 30, 600)) || !(await rateLimit(c.env.DB, `upload-admin:${adminEmail}`, 60, 600))) return c.json({ error: 'Upload limit reached, try again shortly.' }, 429);
+  const contentLength = Number(c.req.header('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_MEDIA_BYTES + 128_000) return c.json({ error: 'Upload request is too large.' }, 413);
   const form = await c.req.formData().catch(() => null);
   const file = form?.get('file');
   if (!file || typeof file === 'string') return c.json({ error: 'No file received' }, 400);
-  if (file.size > 1_500_000) return c.json({ error: 'Image is larger than 1.5 MB. Please compress it.' }, 413);
+  if (file.size > MAX_MEDIA_BYTES) return c.json({ error: 'Image is larger than 1.5 MB. Please compress it.' }, 413);
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const mime = sniff(bytes);
+  const mime = validateMediaUpload(file.type, bytes);
   if (!mime) return c.json({ error: 'Only JPG, PNG, WebP or AVIF images are allowed.' }, 415);
   const id = randomId(12).replace(/[^A-Za-z0-9]/g, 'x');
   await c.env.DB.prepare('INSERT INTO media (id, mime, bytes, size) VALUES (?, ?, ?, ?)').bind(id, mime, bytes, bytes.length).run();
-  await audit(c.env.DB, c.get('admin').email, 'upload', 'media', id);
+  await audit(c.env.DB, adminEmail, 'upload', 'media', id);
   return c.json({ url: `/media/${id}`, id, size: bytes.length });
 });
 
@@ -511,6 +593,49 @@ adminApi.get('/audit', async (c) => {
     c.env.DB.prepare('SELECT id, actor, action, entity, entity_id, created_at FROM audit_log ORDER BY id DESC LIMIT 50 OFFSET ?').bind((page - 1) * 50),
   ]);
   return c.json({ items: rows.results ?? [], total: (cnt.results?.[0] as { n: number }).n });
+});
+export const canonicalSnapshot = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonicalSnapshot).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value as Record<string, unknown>).sort().map((key) => `${JSON.stringify(key)}:${canonicalSnapshot((value as Record<string, unknown>)[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+const parseSnapshot = (value: unknown): Record<string, unknown> | null => {
+  if (typeof value !== 'string' || !value) return null;
+  try { const parsed = JSON.parse(value) as unknown; return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null; } catch { return null; }
+};
+adminApi.post('/audit/revert', async (c) => {
+  if (c.get('admin').role !== 'owner') return c.json({ error: 'Only the owner can revert content.' }, 403);
+  const body = z.object({ audit_id: z.coerce.number().int().positive(), confirm: z.literal('REVERT') }).safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: 'Type REVERT to confirm this one-step revert.' }, 400);
+  const entry = await c.env.DB.prepare('SELECT id, action, entity, entity_id, before, after FROM audit_log WHERE id = ?').bind(body.data.audit_id).first<Record<string, unknown>>();
+  if (!entry || entry.action !== 'update' || !['settings', 'page'].includes(String(entry.entity))) return c.json({ error: 'Only settings and policy page updates can be reverted.' }, 400);
+  const target = parseSnapshot(entry.before);
+  const recordedAfter = parseSnapshot(entry.after);
+  if (!target || !recordedAfter) return c.json({ error: 'This audit entry has no reversible snapshot.' }, 409);
+  const entity = String(entry.entity); const entityId = String(entry.entity_id);
+  if (entity === 'settings') {
+    const current = await getSettings(c.env.DB);
+    if (canonicalSnapshot(current) !== canonicalSnapshot(recordedAfter)) return c.json({ error: 'This content changed after the selected audit entry; refresh before reverting.' }, 409);
+    await saveSettings(c.env.DB, target);
+    const after = await getSettings(c.env.DB);
+    await audit(c.env.DB, c.get('admin').email, 'revert', 'settings', entityId, current, after);
+  } else {
+    if (!/^[a-z0-9-]{2,40}$/.test(entityId)) return c.json({ error: 'This page cannot be reverted.' }, 400);
+    const current = await c.env.DB.prepare('SELECT slug, title, body_html, updated_at FROM pages WHERE slug = ?').bind(entityId).first<Record<string, unknown>>();
+    const currentComparable = current ? { slug: current.slug, title: current.title, body_html: current.body_html } : null;
+    const recordedComparable = { slug: recordedAfter.slug, title: recordedAfter.title, body_html: recordedAfter.body_html };
+    if (!current || canonicalSnapshot(currentComparable) !== canonicalSnapshot(recordedComparable)) return c.json({ error: 'This page changed after the selected audit entry; refresh before reverting.' }, 409);
+    const restoredTitle = typeof target.title === 'string' ? target.title : '';
+    const restoredBody = typeof target.body_html === 'string' ? sanitizeHtml(target.body_html) : '';
+    if (restoredTitle.length < 2 || restoredTitle.length > 120 || restoredBody.length > 100_000) return c.json({ error: 'The stored snapshot is not valid page content.' }, 409);
+    const restored = await c.env.DB.prepare('UPDATE pages SET title = ?, body_html = ?, updated_at = ? WHERE slug = ? AND title = ? AND body_html = ? RETURNING slug, title, body_html, updated_at')
+      .bind(restoredTitle, restoredBody, nowIso(), entityId, String(current.title), String(current.body_html)).first<Record<string, unknown>>();
+    if (!restored) return c.json({ error: 'This page changed while the revert was being saved; refresh before trying again.' }, 409);
+    await audit(c.env.DB, c.get('admin').email, 'revert', 'page', entityId, current, restored);
+  }
+  return c.json({ ok: true, entity, entity_id: entityId });
 });
 adminApi.post('/demo/delete', async (c) => {
   if (c.get('admin').role !== 'owner') return c.json({ error: 'Only the owner can delete demo data.' }, 403);

@@ -24,16 +24,16 @@ Founder & CEO: **Bhavana** · Since 2020 · WhatsApp orders: **+91 85208 73829**
 ## Local development
 
 ```bash
-npm install              # root (worker/client tooling)
-npm run build            # static images + client + admin SPA + worker → dist/
-cp .dev.vars.example .dev.vars   # then set ADMIN_EMAIL / ADMIN_PASSWORD_HASH
-npx wrangler pages dev dist      # http://localhost:8788  (admin: /admin)
-npm test                 # unit tests (pricing, coupons, WhatsApp message, product codes)
+npm ci && npm ci --prefix apps/admin
+cp .dev.vars.example .dev.vars   # local owner only; never commit .dev.vars
+for f in db/migrations/*.sql; do npx --no-install wrangler d1 execute bhavana-db --local --file "$f" || exit 1; done
+# Optional: seed a NEW, disposable LOCAL database only; never reseed live customer data.
+npx --no-install wrangler d1 execute bhavana-db --local --file db/seed.sql
+npm run typecheck && npm run build && npm test
+npm run dev
 ```
 
-You don't need to run migrations by hand. The first time the worker sees an empty D1 database, it loads
-`db/migrations/0001_init.sql` and `db/seed.sql` from the private `/_internal/` build folder.
-If you prefer to apply them manually: `npx wrangler d1 execute bhavana-db --remote --file db/migrations/0001_init.sql`.
+Schema and seeds are initialization inputs, not public assets. The Worker must not install them when a customer visits. See [local and remote database guidance](docs/LOCAL_DATABASE.md).
 
 Generate an admin password hash: `node scripts/hash-password.mjs 'your-new-password'`.
 
@@ -41,12 +41,11 @@ Generate an admin password hash: `node scripts/hash-password.mjs 'your-new-passw
 
 Live: **https://lavindia-jewellery.pages.dev** · Admin: **https://lavindia-jewellery.pages.dev/admin**
 
-The Pages project `lavindia-jewellery` is already set up: D1 binding `DB` → `bhavana-db`, plus `ADMIN_EMAIL` and the
-`ADMIN_PASSWORD_HASH` secret for production and preview.
+The Pages project `lavindia-jewellery` is already set up: D1 binding `DB` → `bhavana-db`, with production admin credentials stored in Cloudflare. The preview environment now uses `lavindia-preview`, not live orders, and does not inherit the production owner login. Configure separate test credentials if hosted preview login is needed.
 
 **Automatic deploys from GitHub (one-time, about 2 minutes):** `.github/workflows/deploy.yml` tests, builds and deploys on every push
 (`main` = production, other branches = preview URLs). To turn it on:
-1. Cloudflare → My Profile → **API Tokens → Create Token → "Edit Cloudflare Workers" template** (it includes Pages). Add **D1: Edit**, then create it.
+1. Cloudflare → My Profile → **API Tokens → Create Token → Custom token** → **Account / Cloudflare Pages / Edit**, limited to the store account. The asset-deploy workflow does not run D1 migrations and does not need D1:Edit.
 2. GitHub → `ssrauf/lavindia-jewellery` → Settings → Secrets and variables → Actions → add the secrets
    `CLOUDFLARE_API_TOKEN` (the token) and `CLOUDFLARE_ACCOUNT_ID` = `04515bb2c926c0f51dbe1b4e52738a97`.
 3. Push any commit, or go to Actions → "Build & deploy" → Run workflow.
@@ -55,10 +54,15 @@ Until the token is added, the workflow still runs the tests and the build, and s
 
 **Manual deploy from a laptop:** `npx wrangler login && npm run build && npx wrangler pages deploy dist --project-name lavindia-jewellery`.
 
+This existing project uses Direct Upload and cannot be converted in place to native Pages Git integration. Actions can deploy the same URL. Same-repository branch pushes produce preview deployments; untrusted PR code is tested without deployment secrets. A green test job is not evidence of a deployment: check the job summary and the Pages deployment list. Do not opt into paid services for this setup.
+
 ## Rollback
 
-Cloudflare dashboard → Workers & Pages → lavindia-jewellery → **Deployments** → pick an earlier deployment → **Rollback**.
-Database changes are not rolled back by this; D1 has **Time Travel**: `npx wrangler d1 time-travel restore bhavana-db --timestamp <ISO>`.
+For a bad code release, open **Workers & Pages → lavindia-jewellery → Deployments**, select a known-good production deployment and choose **Rollback**. Record its deployment ID and check the storefront and owner login. This changes the code only. The known previous production release on 3 December was `c4b76832-c53c-4271-ba2a-5eb422d50ccd`; use the dashboard to verify it before taking action.
+
+**Do not restore D1 just to roll back code.** A database restore would also roll back orders received after the restore point. The two new tables are additive: old code can ignore them. For a genuine data incident stop writes, identify the last good point, export/back up the current data, preserve newer orders separately, and obtain explicit owner approval before a restore. Store any backup outside this public repository.
+
+Before merging the release PR, run the migration scripts against the isolated preview, verify a trusted branch push produces a **preview deployment ID**, and run the owner/checkout smoke checks there using separate test credentials. After the release gates pass, back up production and apply only `0002_customer_profile.sql` and `0003_page_drafts.sql` to the confirmed production D1 binding; do not re-seed. A green build with a “No deployment” notice is not an auto-deploy test.
 
 ## Documentation
 
