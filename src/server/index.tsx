@@ -10,7 +10,7 @@ import { e, normalizeCodeQuery } from './lib/util';
 import { getSettings, getCategories, getActiveBanners, type Settings, type Category, type Product } from './lib/data';
 import { readCatalog, readCategories, readProduct, readRelated } from './lib/catalog-read';
 import { merchantLogin } from './views/merchant-login';
-import { securityHeaders, isSuspiciousClient, readSession } from './lib/security';
+import { securityHeaders, readSession } from './lib/security';
 import { publicApi, STATES } from './routes/public';
 import { adminApi } from './routes/admin';
 import { layout, type PageMeta } from './views/layout';
@@ -18,24 +18,56 @@ import * as V from './views/pages';
 
 declare const __BUILD__: string;
 const BUILD = typeof __BUILD__ !== 'undefined' ? __BUILD__ : 'dev';
+const DEFAULT_SITE_ORIGIN = 'https://lavindia-jewellery.pages.dev';
+const SITEMAP_PAGE_SIZE = 45_000;
 
 type C = Context<{ Bindings: Env }>;
 const app = new Hono<{ Bindings: Env }>();
 
-// ---------- global: anti-scrape + security headers ----------
+function trustedOrigin(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return DEFAULT_SITE_ORIGIN;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) return DEFAULT_SITE_ORIGIN;
+    return url.origin;
+  } catch {
+    return DEFAULT_SITE_ORIGIN;
+  }
+}
+
+function siteOrigin(c: C): string {
+  return trustedOrigin((c.env as unknown as { PUBLIC_SITE_URL?: string }).PUBLIC_SITE_URL);
+}
+
+function isLocalOrigin(origin: string): boolean {
+  try { return /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i.test(new URL(origin).host); } catch { return false; }
+}
+
+function publicUrl(origin: string, value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const url = new URL(value.trim(), origin);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : '';
+  } catch { return ''; }
+}
+
+function sitemapImage(origin: string, value: unknown, title: string): string {
+  const image = publicUrl(origin, value);
+  return image ? `<image:image><image:loc>${e(image)}</image:loc><image:title>${e(title)}</image:title></image:image>` : '';
+}
+
+// ---------- global: security headers (must remain the first middleware) ----------
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
-  const ua = c.req.header('user-agent') ?? '';
-  const isStatic = /^\/(assets|img|fonts|media)\//.test(url.pathname) || /\.(webp|png|jpg|svg|ico|woff2|css|js|txt|xml)$/.test(url.pathname);
-  if (!isStatic && isSuspiciousClient(ua)) {
-    return new Response('Automated access is not permitted. If you are a person, please use a regular browser.', { status: 403, headers: { 'content-type': 'text/plain' } });
-  }
-  await next();
   const isAdmin = url.pathname.startsWith('/admin') || url.pathname.startsWith('/api/admin');
-  // Static asset responses from env.ASSETS are immutable; clone headers to make them mutable.
-  try { securityHeaders(c.res.headers, isAdmin); } catch {
-    const r = new Response(c.res.body, c.res); securityHeaders(r.headers, isAdmin); c.res = r;
-  }
+  const initial = new Headers();
+  securityHeaders(initial, isAdmin);
+  initial.forEach((value, name) => c.header(name, value));
+  await next();
+  // Re-apply after route handlers so early responses, errors, and asset fall-through cannot omit policy headers.
+  const final = new Headers(c.res.headers);
+  securityHeaders(final, isAdmin);
+  final.forEach((value, name) => c.header(name, value));
 });
 
 // ---------- APIs ----------
@@ -75,10 +107,11 @@ app.get('/admin/*', async (c) => {
 
 // ---------- SEO / AI files ----------
 app.get('/robots.txt', async (c) => {
-  const o = new URL(c.req.url).origin;
+  const o = siteOrigin(c);
+  const sameOrigin = new URL(c.req.url).origin === o;
   return c.text(`# Lavindia Jewellery — search engines and AI answer engines welcome on public pages.
 User-agent: *
-Allow: /
+${sameOrigin ? 'Allow: /' : 'Disallow: /'}
 Disallow: /admin/
 Disallow: /api/
 Disallow: /checkout
@@ -103,27 +136,65 @@ Sitemap: ${o}/sitemap.xml
 `, 200, { 'cache-control': 'public, max-age=3600' });
 });
 
-app.get('/sitemap.xml', async (c) => {
-  const o = new URL(c.req.url).origin;
-  const db = c.env.DB;
-  const [cats, prods, pages] = await Promise.all([
+type SitemapEntry = { path: string; lastmod?: string; images?: string };
+
+async function readSitemapRows<T>(db: D1Database, sql: string): Promise<T[]> {
+  const rows: T[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = await db.prepare(sql).bind(1000, offset).all<T>();
+    const result = page.results ?? [];
+    rows.push(...result);
+    if (result.length < 1000) return rows;
+  }
+}
+
+async function sitemapEntries(db: D1Database, origin: string): Promise<SitemapEntry[]> {
+  const [cats, products, pages] = await Promise.all([
     readCategories(db),
-    db.prepare(`SELECT p.slug, p.name, p.images, p.updated_at FROM products p WHERE (p.status = 'published' OR (p.status='scheduled' AND p.publish_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))) ORDER BY p.id DESC LIMIT 5000`).all<{ slug: string; name: string; images: string; updated_at: string }>(),
-    db.prepare('SELECT slug, updated_at FROM pages').all<{ slug: string; updated_at: string }>(),
+    readSitemapRows<{ slug: string; name: string; images: string; updated_at: string }>(db, `SELECT p.slug, p.name, p.images, p.updated_at FROM products p JOIN categories c ON c.id = p.category_id AND c.is_active = 1 WHERE (p.status = 'published' OR (p.status = 'scheduled' AND p.publish_at IS NOT NULL AND p.publish_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))) ORDER BY p.id DESC LIMIT ? OFFSET ?`),
+    readSitemapRows<{ slug: string; updated_at: string }>(db, 'SELECT slug, updated_at FROM pages ORDER BY slug LIMIT ? OFFSET ?'),
   ]);
-  const u = (loc: string, extra = '', lastmod = '') => `<url><loc>${e(o + loc)}</loc>${lastmod ? `<lastmod>${e(lastmod.slice(0, 10))}</lastmod>` : ''}${extra}</url>`;
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
-${u('/')}${u('/shop')}${u('/about')}${u('/contact')}${u('/faq')}
-${cats.map((ct) => u(`/c/${ct.slug}`, ct.image ? `<image:image><image:loc>${e(o + ct.image)}</image:loc></image:image>` : '')).join('\n')}
-${(prods.results ?? []).map((p) => { let imgs: { url: string }[] = []; try { imgs = JSON.parse(p.images); } catch { /* */ } return u(`/p/${p.slug}`, imgs.slice(0, 4).map((i) => `<image:image><image:loc>${e(i.url.startsWith('http') ? i.url : o + i.url)}</image:loc><image:title>${e(p.name)}</image:title></image:image>`).join(''), p.updated_at); }).join('\n')}
-${(pages.results ?? []).filter((p) => p.slug !== 'faq').map((p) => u(`/page/${p.slug}`, '', p.updated_at)).join('\n')}
-</urlset>`;
-  return c.body(xml, 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  const entries: SitemapEntry[] = [
+    { path: '/' }, { path: '/shop' }, { path: '/about' }, { path: '/contact' }, ...(pages.some((p) => p.slug === 'faq') ? [{ path: '/faq' }] : []),
+    ...cats.map((ct) => ({ path: `/c/${ct.slug}`, images: sitemapImage(origin, ct.image, ct.name) })),
+    ...products.map((p) => {
+      let images: { url?: string }[] = [];
+      try { images = JSON.parse(p.images); } catch { /* malformed admin image JSON is not crawlable */ }
+      return { path: `/p/${p.slug}`, lastmod: p.updated_at, images: images.slice(0, 4).map((image) => sitemapImage(origin, image?.url, p.name)).join('') };
+    }),
+    ...pages.filter((p) => p.slug !== 'faq' && /^[a-z0-9-]{2,60}$/.test(p.slug)).map((p) => ({ path: `/page/${p.slug}`, lastmod: p.updated_at })),
+  ];
+  return entries;
+}
+
+function sitemapXml(origin: string, entries: SitemapEntry[]): string {
+  const u = (entry: SitemapEntry) => `<url><loc>${e(publicUrl(origin, entry.path))}</loc>${entry.lastmod ? `<lastmod>${e(entry.lastmod.slice(0, 10))}</lastmod>` : ''}${entry.images ?? ''}</url>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${entries.map(u).join('\n')}\n</urlset>`;
+}
+
+app.get('/sitemap.xml', async (c) => {
+  const origin = siteOrigin(c);
+  const entries = await sitemapEntries(c.env.DB, origin);
+  if (entries.length > SITEMAP_PAGE_SIZE) {
+    const pages = Math.ceil(entries.length / SITEMAP_PAGE_SIZE);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${Array.from({ length: pages }, (_, i) => `<sitemap><loc>${e(`${origin}/sitemap-${i + 1}.xml`)}</loc></sitemap>`).join('\n')}\n</sitemapindex>`;
+    return c.body(xml, 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  }
+  return c.body(sitemapXml(origin, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+});
+
+app.get('/sitemap-:page{[0-9]+}.xml', async (c) => {
+  const origin = siteOrigin(c);
+  const entries = await sitemapEntries(c.env.DB, origin);
+  const page = Number(c.req.param('page'));
+  const pages = Math.ceil(entries.length / SITEMAP_PAGE_SIZE);
+  if (!Number.isInteger(page) || page < 1 || page > pages) return c.text('Not found', 404);
+  const start = (page - 1) * SITEMAP_PAGE_SIZE;
+  return c.body(sitemapXml(origin, entries.slice(start, start + SITEMAP_PAGE_SIZE)), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
 });
 
 app.get('/llms.txt', async (c) => {
-  const o = new URL(c.req.url).origin;
+  const o = siteOrigin(c);
   const s = await getSettings(c.env.DB);
   const cats = (await getCategories(c.env.DB)).filter((x) => !x.parent_id);
   return c.text(`# ${s.brand_name}
@@ -151,10 +222,10 @@ ${cats.map((ct) => `- [${ct.name}](${o}/c/${ct.slug}): ${ct.description}`).join(
 });
 
 // ---------- storefront (SSR, edge-cached per cache_version) ----------
-interface Ctx { s: Settings; cats: Category[]; banners: Record<string, unknown>[]; origin: string }
+interface Ctx { s: Settings; cats: Category[]; banners: Record<string, unknown>[]; origin: string; previewNoindex: boolean }
 // In-isolate memo of the shared layout data (settings + categories + banners). Valid while cache_version is unchanged,
 // so an admin save shows up on the next request, yet most requests cost 1 row read instead of ~200.
-let baseMemo: { ver: string; at: number; data: Omit<Ctx, 'origin'> } | null = null;
+let baseMemo: { ver: string; at: number; data: Omit<Ctx, 'origin' | 'previewNoindex'> } | null = null;
 const VERSION_TTL_MS = 7_500;
 type VersionSnapshot = { value: string; cacheable: boolean };
 const versionMemo = new WeakMap<object, { value: string; at: number }>();
@@ -173,16 +244,18 @@ async function cacheVersion(db: D1Database): Promise<VersionSnapshot> {
   }
 }
 async function base(c: C): Promise<Ctx> {
-  const origin = new URL(c.req.url).origin;
+  const origin = siteOrigin(c);
+  const requestOrigin = new URL(c.req.url).origin;
+  const previewNoindex = requestOrigin !== origin && !isLocalOrigin(requestOrigin);
   const version = await cacheVersion(c.env.DB);
-  if (baseMemo && version.cacheable && baseMemo.ver === version.value && Date.now() - baseMemo.at < 300_000) return { ...baseMemo.data, origin };
+  if (baseMemo && version.cacheable && baseMemo.ver === version.value && Date.now() - baseMemo.at < 300_000) return { ...baseMemo.data, origin, previewNoindex };
   const [s, cats, banners] = await Promise.all([getSettings(c.env.DB), readCategories(c.env.DB), getActiveBanners(c.env.DB)]);
   const data = { s, cats, banners: banners as Record<string, unknown>[] };
   if (version.cacheable) baseMemo = { ver: version.value, at: Date.now(), data };
-  return { ...data, origin };
+  return { ...data, origin, previewNoindex };
 }
 function html(x: Ctx, meta: PageMeta, body: string, status = 200, cacheable = true) {
-  const out = layout(x.s, x.cats, x.banners, meta, body, x.origin).replaceAll('__BUILD__', BUILD);
+  const out = layout(x.s, x.cats, x.banners, { ...meta, noindex: Boolean(meta.noindex || x.previewNoindex) }, body, x.origin).replaceAll('__BUILD__', BUILD);
   return new Response(out, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': cacheable ? 'public, max-age=0, must-revalidate' : 'no-store', 'x-bj-build': BUILD } });
 }
 function withHeaders(r: Response, h: Record<string, string>) { const n = new Response(r.body, r); for (const [k, v] of Object.entries(h)) n.headers.set(k, v); return n; }
@@ -299,13 +372,16 @@ app.get('/search', async (c) => {
 
 function productLd(x: Ctx, p: Product) {
   const url = `${x.origin}/p/${p.slug}`;
-  const valid = new Date(Date.now() + 1000 * 60 * 60 * 24 * 90).toISOString().slice(0, 10);
+  const images = p.images.map((i) => publicUrl(x.origin, i.url)).filter(Boolean);
+  const offer = p.is_demo ? undefined : {
+    '@type': 'Offer', url, priceCurrency: 'INR', price: p.price,
+    availability: p.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', itemCondition: 'https://schema.org/NewCondition', seller: { '@type': 'Organization', name: x.s.brand_name },
+    shippingDetails: { '@type': 'OfferShippingDetails', shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'IN' }, shippingRate: { '@type': 'MonetaryAmount', value: p.price >= x.s.shipping.free_over ? 0 : x.s.shipping.flat_fee, currency: 'INR' } },
+  };
   return [
     { '@context': 'https://schema.org', '@type': 'Product', name: p.name, sku: p.code, mpn: p.code, productID: p.code, url, description: p.seo_desc || p.description.slice(0, 300),
-      image: p.images.map((i) => (i.url.startsWith('http') ? i.url : x.origin + i.url)), brand: { '@type': 'Brand', name: x.s.brand_name }, category: p.category_name, material: p.material || undefined, color: p.colour || undefined,
-      offers: { '@type': 'Offer', url, priceCurrency: 'INR', price: p.price, priceValidUntil: valid, availability: p.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock', itemCondition: 'https://schema.org/NewCondition', seller: { '@type': 'Organization', name: x.s.brand_name },
-        shippingDetails: { '@type': 'OfferShippingDetails', shippingDestination: { '@type': 'DefinedRegion', addressCountry: 'IN' }, shippingRate: { '@type': 'MonetaryAmount', value: p.price >= x.s.shipping.free_over ? 0 : x.s.shipping.flat_fee, currency: 'INR' } } } },
-    { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [['Home', '/'], [p.category_name ?? 'Shop', `/c/${p.category_slug}`], [p.name, `/p/${p.slug}`]].map(([name, href], i) => ({ '@type': 'ListItem', position: i + 1, name, item: x.origin + href })) },
+      image: images, brand: { '@type': 'Brand', name: x.s.brand_name }, category: p.category_name, material: p.material || undefined, color: p.colour || undefined, offers: offer },
+    { '@context': 'https://schema.org', '@type': 'BreadcrumbList', itemListElement: [['Home', '/'], ...(p.category_slug ? [[p.category_name ?? 'Shop', `/c/${p.category_slug}`] as [string, string]] : []), [p.name, `/p/${p.slug}`]].map(([name, href], i) => ({ '@type': 'ListItem', position: i + 1, name, item: x.origin + href })) },
   ];
 }
 app.get('/p/:slug', async (c) => {
@@ -316,7 +392,7 @@ app.get('/p/:slug', async (c) => {
   if (!p) return notFound(c, x);
   const related = await readRelated(c.env.DB, p, 10);
   const title = p.seo_title || `${p.name} (${p.code}) | ${x.s.brand_name}`;
-  const desc = p.seo_desc || `${p.name} — ${p.material || 'premium finish'}${p.colour ? `, ${p.colour.toLowerCase()} tone` : ''}. ₹${p.price.toLocaleString('en-IN')}. Product code ${p.code}. Order on WhatsApp & pay by UPI. Shipping across India.`;
+  const desc = p.seo_desc || `${p.name}${p.material ? ` — ${p.material}` : ''}${p.colour ? `, ${p.colour.toLowerCase()} tone` : ''}. ₹${p.price.toLocaleString('en-IN')}. Product code ${p.code}. Order on WhatsApp & pay by UPI. Shipping across India.`;
   return html(x, { title, description: desc.slice(0, 300), path: `/p/${p.slug}`, image: p.images[0]?.url, jsonld: productLd(x, p), type: 'product', bodyClass: 'pg-pdp', preload: p.images[0] ? `<link rel="preload" as="image" href="${e(p.images[0].url)}">` : '' }, V.product(x.s, p, related));
 });
 app.get('/product/:code', async (c) => { const code = normalizeCodeQuery(c.req.param('code')); const p = code ? await readProduct(c.env.DB, 'code', code) : null; return p ? c.redirect(`/p/${p.slug}`, 301) : c.redirect('/shop', 302); });

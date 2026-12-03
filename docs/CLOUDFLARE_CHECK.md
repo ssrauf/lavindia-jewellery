@@ -150,3 +150,31 @@ Keep the existing Direct Upload Pages project unless a separately approved migra
 [24]: https://developers.cloudflare.com/waf/managed-rules/ "WAF managed rules"
 [25]: https://developers.cloudflare.com/pages/configuration/custom-domains/ "Pages custom domains"
 [26]: https://developers.cloudflare.com/waf/rate-limiting-rules/troubleshooting/ "Troubleshoot rate limiting rules"
+
+## Release recheck (3 December UTC)
+
+The account API reported only the `lavindia-jewellery.pages.dev` hostname, Direct Upload, `main` as production branch and the November 27 production commit `f78b0b8`. Preview and production database IDs differ. The hosted preview contains the two new additive tables (`customer_profiles`, `page_drafts`); neither was applied to production. The [trusted feature-push job](https://github.com/ssrauf/lavindia-jewellery/actions/runs/47186058951) built successfully and emitted the explicit missing-secrets / no-deployment notice. There is no evidence of continuous deployment yet.
+
+
+## Exact custom-zone verification steps
+
+These steps describe what an operator can configure; they do not claim that the account currently has any setting enabled.
+
+1. In **Workers & Pages**, open the Pages project → **Custom domains** → **Set up a custom domain**. For an apex domain, add the zone and point its nameservers to Cloudflare. For a subdomain, add the documented CNAME to `<PROJECT>.pages.dev`. Keep the CNAME **proxied** when the zone's WAF, rate limiting, Cache Rules, or Bot Management should run; Cloudflare says DNS-only or external-DNS traffic does not pass through the zone's HTTP settings. [27]
+2. In **Security → Settings**, filter by **Bot traffic** → **Bot Fight Mode** → turn it on only after checking storefront and API behavior. Bot Fight Mode is domain-wide, may challenge API/mobile traffic, and cannot be customized or bypassed by WAF custom-rule Skip/Allow actions. Do not represent it as active until the dashboard confirms it. [28]
+3. In **Security → WAF → Custom rules**, create narrowly scoped rules for the proxied hostname. Prefer a managed challenge for repeated POST traffic to `/api/orders` or `/api/admin/media`; do not use a user-agent-only block. Free currently allows 5 zone custom rules, 1 zone custom ruleset, all actions except Log, and no regex. [29]
+4. In **Security → WAF → Rate limiting rules**, add a narrowly scoped POST rule for `/api/orders` and, if needed, `/api/admin/media`; review Security Events before tightening thresholds. Keep the application D1 limiter because Cloudflare documents fail-open behavior during infrastructure overload and per-data-center counters. [30]
+5. In **SSL/TLS**, enable **Always Use HTTPS**, then verify the custom-domain certificate and test both Worker routes and static asset paths. Do not infer zone WAF state from the `pages.dev` hostname.
+
+Cloudflare documents `request.cf.botManagement.verifiedBot` as the trusted verified-bot signal when Bot Management is enabled. User-agent names are not equivalent. [31] [32] The Pages-provided `*.pages.dev` hostname is provider-managed for this purpose: use a proxied custom-domain zone for customer-controlled WAF rules, use Access for preview protection, or redirect production `pages.dev` to the custom domain. These are not claims about current account configuration. [27]
+
+### Free-plan and product limitations
+
+Bot Fight Mode is available on Free but protects the whole domain and can challenge legitimate API or mobile clients. Free WAF custom rules have the limits above. WAF rate limiting can fail open under infrastructure overload and its counters are per data center. Static assets that bypass Worker code and Pages/Workers quotas are separate from dynamic requests; check current provider limits before relying on a quota as an availability or security control. None of these controls is an absolute anti-copying or availability guarantee.
+
+[27]: https://developers.cloudflare.com/pages/configuration/custom-domains/ "Cloudflare Pages custom domains"
+[28]: https://developers.cloudflare.com/bots/get-started/bot-fight-mode/ "Cloudflare Bot Fight Mode"
+[29]: https://developers.cloudflare.com/waf/custom-rules/ "Cloudflare WAF custom rules"
+[30]: https://developers.cloudflare.com/waf/rate-limiting-rules/troubleshooting/ "Cloudflare rate limiting troubleshooting"
+[31]: https://developers.cloudflare.com/bots/reference/bot-management-variables/ "Cloudflare Bot Management variables"
+[32]: https://developers.cloudflare.com/workers/runtime-apis/request/ "Cloudflare Workers Request and request.cf"

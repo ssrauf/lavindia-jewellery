@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+- P6: trusted canonical metadata and image sitemaps; public-organization schema; consistent static/Worker headers and validated media uploads. A user-agent name alone never authorizes a request. The Cloudflare zone controls are documented, not active on the existing `pages.dev` hostname.
+
 - P5: real, session-gated merchant app; product bulk tools and demo cleanup, CSV/XLSX/JSON imports/exports with dry run, banner preview and scheduling, orders/labels, audit and guarded reversion, private policy drafts, optional signed-in customer profiles. Scoped lint/format and two additive migrations. No production deployment.
 
 - P4: reprice from live SQL; validate variants, aggregate inventory and stacked coupons; atomically create pending orders with coupon claims. Paid/cancelled transitions guard stock. The full address message remains copyable and no longer persists in guest localStorage.

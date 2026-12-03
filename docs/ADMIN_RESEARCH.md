@@ -6,6 +6,9 @@
 
 **Winner for the existing React/MUI/Hono/D1 architecture: [`react-admin`](https://github.com/marmelab/react-admin), integrated as a React/MUI client over the existing Hono REST API.** It is the best fit after applying the hard architecture gate, not merely because it has the highest weighted score. It is MIT, static-SPA-friendly, designed around CRUD/data/auth providers, and already aligned with MUI. Its provider and auth layers can map products, inventory, customers, sales, and other jewellery-owner resources to Hono/D1 without introducing a second server or database.
 
+**Implementation outcome:** the recommendation below is a benchmark, not an installed-package declaration. The current store kept its existing React/MUI SPA, borrowing the winner’s resource-list / editor / authenticated-data-provider patterns. It does not ship `react-admin`, Spike source, or an extra CMS server. This avoided a rewrite and retains the existing Cloudflare Pages URL. See [implementation decisions](DECISIONS.md).
+
+
 The implementation pattern should be:
 
 1. Keep Hono/D1 as the only application API and persistence layer.

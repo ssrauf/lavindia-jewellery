@@ -58,20 +58,27 @@ export interface PageMeta {
   bodyClass?: string; type?: string; preload?: string;
 }
 
+function publicUrl(origin: string, value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try {
+    const url = new URL(value.trim(), origin);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : '';
+  } catch { return ''; }
+}
+
 export function layout(s: Settings, cats: Category[], banners: Record<string, unknown>[], meta: PageMeta, body: string, origin: string) {
-  const url = origin + meta.path;
-  const img = meta.image ? (meta.image.startsWith('http') ? meta.image : origin + meta.image) : origin + s.seo.og_image;
+  const url = publicUrl(origin, meta.path);
+  const img = publicUrl(origin, meta.image) || publicUrl(origin, s.seo.og_image) || publicUrl(origin, s.favicon);
   const top = cats.filter((c) => !c.parent_id);
   const announcement = banners.find((b) => b.type === 'announcement');
   const floating = banners.find((b) => b.type === 'floating');
   const popup = banners.find((b) => b.type === 'popup');
   const ribbon = banners.find((b) => b.type === 'ribbon');
   const org = {
-    '@context': 'https://schema.org', '@type': 'JewelryStore', name: s.brand_name, url: origin, logo: origin + (s.logo || '/favicon.svg'),
-    image: origin + s.seo.og_image, telephone: s.contact_phone, email: s.contact_email, foundingDate: String(s.about.founded_year),
+    '@context': 'https://schema.org', '@type': 'Organization', name: s.brand_name, url: origin, logo: publicUrl(origin, s.logo) || publicUrl(origin, s.favicon),
+    image: publicUrl(origin, s.seo.og_image) || undefined, telephone: s.contact_phone, email: s.contact_email, foundingDate: String(s.about.founded_year),
     founder: { '@type': 'Person', name: s.about.founder_name, jobTitle: s.about.founder_title },
-    address: { '@type': 'PostalAddress', addressLocality: s.address, addressCountry: 'IN' },
-    sameAs: Object.values(s.social).filter((u) => /^https:\/\/.+\/.+/.test(u)), priceRange: '₹₹', currenciesAccepted: 'INR', paymentAccepted: 'UPI',
+    sameAs: Object.values(s.social).filter((u) => /^https:\/\/.+\/.+/.test(u)), currenciesAccepted: 'INR', paymentAccepted: 'UPI',
   };
   const ld = [org, ...(meta.jsonld ?? [])];
   const festival = s.festival_theme !== 'none' ? ` theme-${e(s.festival_theme)}` : '';
@@ -88,8 +95,8 @@ export function layout(s: Settings, cats: Category[], banners: Record<string, un
 <link rel="canonical" href="${e(url)}">
 ${meta.noindex ? '<meta name="robots" content="noindex, follow">' : '<meta name="robots" content="index, follow, max-image-preview:large">'}
 <meta property="og:type" content="${e(meta.type ?? 'website')}"><meta property="og:site_name" content="${e(s.brand_name)}"><meta property="og:locale" content="en_IN">
-<meta property="og:title" content="${e(meta.title)}"><meta property="og:description" content="${e(meta.description)}"><meta property="og:url" content="${e(url)}"><meta property="og:image" content="${e(img)}">
-<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${e(meta.title)}"><meta name="twitter:description" content="${e(meta.description)}"><meta name="twitter:image" content="${e(img)}">
+<meta property="og:title" content="${e(meta.title)}"><meta property="og:description" content="${e(meta.description)}"><meta property="og:url" content="${e(url)}">${img ? `<meta property="og:image" content="${e(img)}">` : ''}
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${e(meta.title)}"><meta name="twitter:description" content="${e(meta.description)}">${img ? `<meta name="twitter:image" content="${e(img)}">` : ''}
 <link rel="icon" href="${e(s.favicon || '/favicon.svg')}">
 <link rel="sitemap" type="application/xml" href="/sitemap.xml">
 <link rel="preload" href="/fonts/cormorant-500.woff2" as="font" type="font/woff2" crossorigin>

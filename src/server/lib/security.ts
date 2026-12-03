@@ -12,7 +12,18 @@ export const USER_COOKIE = 'bj_sess';
 const ADMIN_TTL = 60 * 60 * 8;        // 8 hours
 const USER_TTL = 60 * 60 * 24 * 30;   // 30 days
 
+export const MAX_MEDIA_BYTES = 1_500_000;
+export const ALLOWED_MEDIA_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
+
 type SessionContext<E extends { Bindings: Env }> = Context<E>;
+
+type CloudflareRequest = Request & {
+  cf?: {
+    botManagement?: {
+      verifiedBot?: boolean;
+    } | null;
+  };
+};
 
 const b64 = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -83,44 +94,73 @@ export async function destroySession<E extends { Bindings: Env }>(c: SessionCont
   deleteCookie(c, name, { path: '/', secure: true });
 }
 
-/** Fixed-window rate limiter backed by D1. Returns true when the request is allowed. */
+/** Fixed-window rate limiter backed by D1. Invalid input or a missing result fails closed. */
 export async function rateLimit(db: D1Database, key: string, limit: number, windowSec: number): Promise<boolean> {
+  if (!key || key.length > 200 || !Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(windowSec) || windowSec < 1) return false;
   const now = Math.floor(Date.now() / 1000);
   const row = await db.prepare(
     `INSERT INTO rate_limits (k, count, reset_at) VALUES (?, 1, ?)
      ON CONFLICT(k) DO UPDATE SET count = CASE WHEN reset_at <= ? THEN 1 ELSE count + 1 END,
                                   reset_at = CASE WHEN reset_at <= ? THEN ? ELSE reset_at END
      RETURNING count`).bind(key, now + windowSec, now, now, now + windowSec).first<{ count: number }>();
-  return (row?.count ?? 0) <= limit;
+  const count = Number(row?.count);
+  return Number.isSafeInteger(count) && count >= 1 && count <= limit;
 }
 
-export const clientIp = (c: Context) => c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? '0.0.0.0';
+export const clientIp = (c: Context) => {
+  const ip = c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? '0.0.0.0';
+  return ip.slice(0, 100);
+};
+
+const CSP_BASE = [
+  "default-src 'self'",
+  "script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com",
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
+  "img-src 'self' data: blob: https://*.googleusercontent.com https://www.googletagmanager.com",
+  "font-src 'self' data:",
+  "connect-src 'self' https://accounts.google.com/gsi/ https://www.google-analytics.com https://*.google-analytics.com",
+  "frame-src https://accounts.google.com/gsi/",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  'upgrade-insecure-requests',
+];
+export const PUBLIC_CSP = [...CSP_BASE, "frame-ancestors 'self'"].join('; ');
+export const ADMIN_CSP = [...CSP_BASE, "frame-ancestors 'none'"].join('; ');
 
 export function securityHeaders(h: Headers, isAdmin: boolean) {
-  const csp = [
-    "default-src 'self'",
-    "script-src 'self' https://accounts.google.com/gsi/client https://www.googletagmanager.com",
-    "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
-    "img-src 'self' data: blob: https://*.googleusercontent.com https://www.googletagmanager.com",
-    "font-src 'self' data:",
-    "connect-src 'self' https://accounts.google.com/gsi/ https://www.google-analytics.com https://*.google-analytics.com",
-    "frame-src https://accounts.google.com/gsi/",
-    "object-src 'none'", "base-uri 'self'", "form-action 'self'",
-    isAdmin ? "frame-ancestors 'none'" : "frame-ancestors 'self'",
-    'upgrade-insecure-requests',
-  ].join('; ');
-  h.set('Content-Security-Policy', csp);
+  h.set('Content-Security-Policy', isAdmin ? ADMIN_CSP : PUBLIC_CSP);
   h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   h.set('X-Content-Type-Options', 'nosniff');
   h.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   h.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
   h.set('X-Frame-Options', isAdmin ? 'DENY' : 'SAMEORIGIN');
   h.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  if (isAdmin) h.set('X-Robots-Tag', 'noindex, nofollow');
+  if (isAdmin) h.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
 }
 
-/** Heuristic for obvious scraping clients (good crawlers are allowed by name; Cloudflare verifies them at the edge). */
-const GOOD_BOTS = /(googlebot|bingbot|duckduckbot|applebot|yandex|baiduspider|slurp|facebookexternalhit|twitterbot|linkedinbot|whatsapp|pinterest|gptbot|oai-searchbot|chatgpt-user|perplexitybot|claudebot|claude-searchbot|google-extended|ccbot)/i;
-const BAD_CLIENTS = /(httrack|wget|curl\/|python-requests|scrapy|aiohttp|go-http-client|java\/|libwww|httpclient|webcopier|sitesucker|offline explorer|teleport|webzip|headlesschrome|phantomjs|puppeteer|playwright|selenium)/i;
-export function isGoodBot(ua: string) { return GOOD_BOTS.test(ua); }
-export function isSuspiciousClient(ua: string) { return !ua || (BAD_CLIENTS.test(ua) && !GOOD_BOTS.test(ua)); }
+/**
+ * Cloudflare's verified-bot signal is read from request.cf, never from a user-agent or request header.
+ * It is intentionally informational: verified bots receive no authentication, content, or rate-limit bypass.
+ */
+export function isCloudflareVerifiedBot(request: Request): boolean {
+  return (request as CloudflareRequest).cf?.botManagement?.verifiedBot === true;
+}
+
+/** Return the allowlisted media type only when the payload's signature and declared type agree. */
+export function sniffMediaMime(bytes: Uint8Array): string | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+  }
+  return null;
+}
+
+export function validateMediaUpload(declaredMime: string, bytes: Uint8Array): string | null {
+  if (!ALLOWED_MEDIA_MIME.has(declaredMime) || bytes.length < 1 || bytes.length > MAX_MEDIA_BYTES) return null;
+  const sniffed = sniffMediaMime(bytes);
+  return sniffed === declaredMime ? sniffed : null;
+}

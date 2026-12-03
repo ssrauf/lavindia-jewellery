@@ -58,8 +58,11 @@ This existing project uses Direct Upload and cannot be converted in place to nat
 
 ## Rollback
 
-Cloudflare dashboard → Workers & Pages → lavindia-jewellery → **Deployments** → pick an earlier deployment → **Rollback**.
-Database changes are not rolled back by this; D1 has **Time Travel**: `npx wrangler d1 time-travel restore bhavana-db --timestamp <ISO>`.
+For a bad code release, open **Workers & Pages → lavindia-jewellery → Deployments**, select a known-good production deployment and choose **Rollback**. Record its deployment ID and check the storefront and owner login. This changes the code only. The known previous production release on 3 December was `c4b76832-c53c-4271-ba2a-5eb422d50ccd`; use the dashboard to verify it before taking action.
+
+**Do not restore D1 just to roll back code.** A database restore would also roll back orders received after the restore point. The two new tables are additive: old code can ignore them. For a genuine data incident stop writes, identify the last good point, export/back up the current data, preserve newer orders separately, and obtain explicit owner approval before a restore. Store any backup outside this public repository.
+
+Before merging the release PR, run the migration scripts against the isolated preview, verify a trusted branch push produces a **preview deployment ID**, and run the owner/checkout smoke checks there using separate test credentials. After the release gates pass, back up production and apply only `0002_customer_profile.sql` and `0003_page_drafts.sql` to the confirmed production D1 binding; do not re-seed. A green build with a “No deployment” notice is not an auto-deploy test.
 
 ## Documentation
 

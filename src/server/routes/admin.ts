@@ -8,7 +8,7 @@ import type { Env } from '../lib/util';
 import { generateUniqueCode, slugify, parseJSON, randomId, nowIso } from '../lib/util';
 import { getSettings, saveSettings, mapProduct, PRODUCT_SELECT, audit, getCategories } from '../lib/data';
 import { invalidateCatalogRead } from '../lib/catalog-read';
-import { createSession, readSession, destroySession, verifyPassword, verifyGoogleToken, rateLimit, clientIp, hashPassword, type SessionRow } from '../lib/security';
+import { createSession, readSession, destroySession, verifyPassword, verifyGoogleToken, rateLimit, clientIp, hashPassword, validateMediaUpload, MAX_MEDIA_BYTES, type SessionRow } from '../lib/security';
 import { settingsPatchSchema, settingsSchema, mergeSettingsPatch } from '../lib/settings-validation';
 import { transitionOrder, type OrderTransitionInput } from '../lib/order-transition';
 import { MAX_IMPORT_ROWS, normalizeImportRow, productsToCsv, type ImportError } from '../lib/import-export';
@@ -546,26 +546,23 @@ adminApi.put('/pages/:slug', async (c) => {
   return c.json(r);
 });
 
-// ---------- media (D1-stored, magic-byte checked) ----------
-function sniff(b: Uint8Array): string | null {
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
-  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
-  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70 && String.fromCharCode(b[8], b[9], b[10], b[11]).startsWith('avi')) return 'image/avif';
-  return null;
-}
+// ---------- media (D1-stored, allowlisted MIME + byte signature checked) ----------
 adminApi.post('/media', async (c) => {
-  if (!(await rateLimit(c.env.DB, `upload:${c.get('admin').email}`, 120, 600))) return c.json({ error: 'Upload limit reached, try again shortly.' }, 429);
+  const adminEmail = c.get('admin').email;
+  const ip = clientIp(c);
+  if (!(await rateLimit(c.env.DB, `upload-ip:${ip}`, 30, 600)) || !(await rateLimit(c.env.DB, `upload-admin:${adminEmail}`, 60, 600))) return c.json({ error: 'Upload limit reached, try again shortly.' }, 429);
+  const contentLength = Number(c.req.header('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_MEDIA_BYTES + 128_000) return c.json({ error: 'Upload request is too large.' }, 413);
   const form = await c.req.formData().catch(() => null);
   const file = form?.get('file');
   if (!file || typeof file === 'string') return c.json({ error: 'No file received' }, 400);
-  if (file.size > 1_500_000) return c.json({ error: 'Image is larger than 1.5 MB. Please compress it.' }, 413);
+  if (file.size > MAX_MEDIA_BYTES) return c.json({ error: 'Image is larger than 1.5 MB. Please compress it.' }, 413);
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const mime = sniff(bytes);
+  const mime = validateMediaUpload(file.type, bytes);
   if (!mime) return c.json({ error: 'Only JPG, PNG, WebP or AVIF images are allowed.' }, 415);
   const id = randomId(12).replace(/[^A-Za-z0-9]/g, 'x');
   await c.env.DB.prepare('INSERT INTO media (id, mime, bytes, size) VALUES (?, ?, ?, ?)').bind(id, mime, bytes, bytes.length).run();
-  await audit(c.env.DB, c.get('admin').email, 'upload', 'media', id);
+  await audit(c.env.DB, adminEmail, 'upload', 'media', id);
   return c.json({ url: `/media/${id}`, id, size: bytes.length });
 });
 

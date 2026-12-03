@@ -25,6 +25,7 @@
     "/track",
     "/account",
     "/sitemap.xml",
+    "/sitemap-*.xml",
     "/llms.txt"
   ],
   "exclude": [

@@ -8,6 +8,15 @@ const root = path.resolve(import.meta.dirname, '..');
 const raw = path.join(root, 'assets/raw');
 const out = path.join(root, 'public/img');
 const dist = path.join(root, 'dist');
+const defaultSiteOrigin = 'https://lavindia-jewellery.pages.dev';
+function siteOrigin(value) {
+  try {
+    const url = new URL(String(value ?? '').trim());
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) return defaultSiteOrigin;
+    return url.origin;
+  } catch { return defaultSiteOrigin; }
+}
+const publicSiteOrigin = siteOrigin(process.env.PUBLIC_SITE_URL);
 fs.mkdirSync(path.join(out, 'p'), { recursive: true });
 fs.mkdirSync(path.join(out, 'brand'), { recursive: true });
 
@@ -70,6 +79,6 @@ for (const [src, name] of fonts) {
 fs.rmSync(dist, { recursive: true, force: true });
 fs.cpSync(path.join(root, 'public'), dist, { recursive: true });
 
-// /robots.txt is deliberately static and D1-free. The relative sitemap path works on Pages previews and custom hosts.
-fs.writeFileSync(path.join(dist, 'robots.txt'), `# Lavindia Jewellery — public storefront only\nUser-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\nDisallow: /checkout\nDisallow: /cart\nDisallow: /account\nDisallow: /order/\nDisallow: /search\n\nUser-agent: HTTrack\nDisallow: /\nUser-agent: SiteSucker\nDisallow: /\nUser-agent: MJ12bot\nDisallow: /\nUser-agent: AhrefsBot\nCrawl-delay: 10\nUser-agent: SemrushBot\nCrawl-delay: 10\n\nSitemap: https://lavindia-jewellery.pages.dev/sitemap.xml\n`);
+// /robots.txt is deliberately static and D1-free. Canonical SEO URLs come from the trusted build setting.
+fs.writeFileSync(path.join(dist, 'robots.txt'), `# Lavindia Jewellery — public storefront only\nUser-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\nDisallow: /checkout\nDisallow: /cart\nDisallow: /account\nDisallow: /order/\nDisallow: /search\n\nUser-agent: HTTrack\nDisallow: /\nUser-agent: SiteSucker\nDisallow: /\nUser-agent: MJ12bot\nDisallow: /\nUser-agent: AhrefsBot\nCrawl-delay: 10\nUser-agent: SemrushBot\nCrawl-delay: 10\n\nSitemap: ${publicSiteOrigin}/sitemap.xml\n`);
 console.log('public copied to dist (schema and seed remain repository-only)');
