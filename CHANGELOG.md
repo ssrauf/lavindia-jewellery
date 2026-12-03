@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/), versions follow SemVer.
 
+## [Unreleased]
+
+- P0: revalidated the ten admin candidates, Spike rights, Cloudflare limits, release baseline and implementation plan. No production deployment.
+
 ## [1.0.0] — 2026-11-28
 
 ### Added

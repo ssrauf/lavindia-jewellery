@@ -12,3 +12,9 @@
 | 8 | **Self-hosted fonts, strict CSP without inline scripts** | Privacy, speed, and XSS hardening. Config is passed as `<script type="application/json">`. | Google Fonts CDN |
 | 9 | **First-run DB bootstrap inside the worker** | A fresh Cloudflare setup works with zero CLI steps | Manual `wrangler d1 execute` |
 | 10 | **Google Sign-In code-ready but off** | The owner asked to "keep everything ready" for later. It turns on when a Client ID is set. | — |
+
+## Revalidation — 2026-12-03
+
+11. Retain the existing Pages Direct Upload URL and D1. Use GitHub Actions for deployment; native Git integration cannot be retrofitted. Static browsing must not depend on database bootstrap for assets.
+12. Keep Hono SSR and React/MUI rather than rewrite existing, crawlable pages in Astro or add Tailwind. Adopt the top-ranked MIT react-admin community resource patterns over the existing API. No new application server or paid modules. Spike is a visual reference only: no root reuse grant found. See the two research documents.
+13. Keep the established brand and public URLs. The brief calls Bhavana Jewels a working name; the owner previously confirmed Lavindia Jewellery. Keep Google conditional until a real Web OAuth client exists; do not infer genuine login from a mock. No public source licence granted in this change.
