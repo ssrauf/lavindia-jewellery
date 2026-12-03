@@ -10,3 +10,8 @@ apps/admin/dist
 
 # Raw AI source images (~315 MB); optimised WebP output is committed in public/img
 assets/raw/
+
+!.env.example
+.measure/
+playwright-report/
+test-results/

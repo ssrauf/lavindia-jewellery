@@ -2,12 +2,12 @@
 
 ## December release gates
 - [x] P0: benchmark ten candidates and verify the current repository, Cloudflare project, source licensing and seeded catalogue.
-- [ ] P1 foundation: strict server/admin checks, clean audits, safe release routing.
+- [x] P1 foundation: strict server/admin checks, clean audits, safe release routing.
 - [ ] P2–P8: see [acceptance ledger](docs/ACCEPTANCE.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md). No later phase is implied by baseline test success.
 
 
 ## Owner actions (one-time)
-- [ ] For this existing Direct Upload project add a `CLOUDFLARE_API_TOKEN` (Pages: Edit + D1: Edit) to the GitHub repo secrets.
+- [ ] For this existing Direct Upload project add a `CLOUDFLARE_API_TOKEN` (Pages: Edit, scoped to the store account) to the GitHub repo secrets.
 - [ ] Admin → Settings → WhatsApp & payments: add the real **UPI ID** and upload the **UPI QR** image.
 - [ ] Admin → Settings → Social: add the Instagram / Facebook / YouTube / Pinterest links.
 - [ ] Change the admin password (`node scripts/hash-password.mjs 'new-password'` → update the `ADMIN_PASSWORD_HASH` secret).

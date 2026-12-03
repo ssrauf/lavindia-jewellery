@@ -22,9 +22,7 @@
     "@tiptap/pm": "^3.7.2",
     "@tiptap/react": "^3.7.2",
     "@tiptap/starter-kit": "^3.7.2",
-    "apexcharts": "^5.3.5",
     "react": "^19.1.1",
-    "react-apexcharts": "^1.7.0",
     "react-dom": "^19.1.1",
     "react-router-dom": "^7.9.5",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"

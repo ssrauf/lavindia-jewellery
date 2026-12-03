@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "include": [
+    "/api/*",
+    "/admin*",
+    "/media/*",
+    "/",
+    "/shop",
+    "/c/*",
+    "/p/*",
+    "/product/*",
+    "/search",
+    "/about",
+    "/contact",
+    "/faq",
+    "/page/*",
+    "/privacy",
+    "/terms",
+    "/shipping",
+    "/returns",
+    "/cart",
+    "/checkout",
+    "/order/*",
+    "/wishlist",
+    "/track",
+    "/account",
+    "/sitemap.xml",
+    "/llms.txt"
+  ],
+  "exclude": [
+    "/assets/*",
+    "/img/*",
+    "/fonts/*",
+    "/favicon.svg",
+    "/robots.txt",
+    "/offline.html",
+    "/404.html"
+  ]
+}

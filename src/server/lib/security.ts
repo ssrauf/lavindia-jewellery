@@ -12,6 +12,8 @@ export const USER_COOKIE = 'bj_sess';
 const ADMIN_TTL = 60 * 60 * 8;        // 8 hours
 const USER_TTL = 60 * 60 * 24 * 30;   // 30 days
 
+type SessionContext<E extends { Bindings: Env }> = Context<E>;
+
 const b64 = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
@@ -48,7 +50,7 @@ export async function verifyGoogleToken(credential: string, clientId: string): P
   return { email: t.email.toLowerCase(), name: t.name ?? '', picture: t.picture ?? '' };
 }
 
-export async function createSession(c: Context<{ Bindings: Env }>, kind: 'admin' | 'customer', u: { email: string; name?: string; picture?: string; role?: string }) {
+export async function createSession<E extends { Bindings: Env }>(c: SessionContext<E>, kind: 'admin' | 'customer', u: { email: string; name?: string; picture?: string; role?: string }) {
   const id = randomId(32);
   const csrf = randomId(24);
   const ttl = kind === 'admin' ? ADMIN_TTL : USER_TTL;
@@ -61,7 +63,7 @@ export async function createSession(c: Context<{ Bindings: Env }>, kind: 'admin'
 }
 
 export interface SessionRow { id: string; kind: string; email: string; name: string; picture: string; role: string; csrf: string; expires_at: number }
-export async function readSession(c: Context<{ Bindings: Env }>, kind: 'admin' | 'customer'): Promise<SessionRow | null> {
+export async function readSession<E extends { Bindings: Env }>(c: SessionContext<E>, kind: 'admin' | 'customer'): Promise<SessionRow | null> {
   const id = getCookie(c, kind === 'admin' ? ADMIN_COOKIE : USER_COOKIE);
   if (!id || id.length > 64) return null;
   const s = await c.env.DB.prepare('SELECT * FROM sessions WHERE id = ? AND kind = ? AND expires_at > ?').bind(id, kind, Math.floor(Date.now() / 1000)).first<SessionRow>();
@@ -74,7 +76,7 @@ export async function readSession(c: Context<{ Bindings: Env }>, kind: 'admin' |
   return s;
 }
 
-export async function destroySession(c: Context<{ Bindings: Env }>, kind: 'admin' | 'customer') {
+export async function destroySession<E extends { Bindings: Env }>(c: SessionContext<E>, kind: 'admin' | 'customer') {
   const name = kind === 'admin' ? ADMIN_COOKIE : USER_COOKIE;
   const id = getCookie(c, name);
   if (id) await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(id).run();

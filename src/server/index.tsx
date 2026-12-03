@@ -8,7 +8,7 @@ import type { Context } from 'hono';
 import type { Env } from './lib/util';
 import { e, normalizeCodeQuery } from './lib/util';
 import { getSettings, getCategories, getActiveBanners, queryCatalog, getProductBy, getRelated, type Settings, type Category, type Product } from './lib/data';
-import { securityHeaders, isSuspiciousClient, isGoodBot } from './lib/security';
+import { securityHeaders, isSuspiciousClient } from './lib/security';
 import { publicApi, STATES } from './routes/public';
 import { adminApi } from './routes/admin';
 import { layout, type PageMeta } from './views/layout';
@@ -34,27 +34,6 @@ app.use('*', async (c, next) => {
   try { securityHeaders(c.res.headers, isAdmin); } catch {
     const r = new Response(c.res.body, c.res); securityHeaders(r.headers, isAdmin); c.res = r;
   }
-});
-
-// ---------- first-run D1 bootstrap (schema + demo catalogue) ----------
-// If the bound D1 database is empty (fresh Cloudflare setup), create tables and load the demo
-// catalogue from the deployment's private /_internal/*.sql files. Runs once per isolate.
-let bootstrapped: Promise<void> | null = null;
-async function ensureDb(env: Env, origin: string) {
-  const t = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='settings'").first();
-  if (t) return;
-  for (const f of ['schema', 'seed']) {
-    const r = await env.ASSETS.fetch(new Request(new URL(`/_internal/${f}.sql`, origin)));
-    if (!r.ok) throw new Error(`bootstrap file ${f} missing`);
-    const stmts = (await r.text()).split(/;\s*\n/).map((x) => x.replace(/^\s*--.*$/gm, '').trim()).filter(Boolean);
-    for (let i = 0; i < stmts.length; i += 40) await env.DB.batch(stmts.slice(i, i + 40).map((q) => env.DB.prepare(q)));
-  }
-  if (env.ADMIN_EMAIL) await env.DB.prepare("INSERT OR IGNORE INTO admins (email, role) VALUES (?, 'owner')").bind(env.ADMIN_EMAIL.toLowerCase()).run().catch(() => {});
-}
-app.use('*', async (c, next) => {
-  if (!bootstrapped) bootstrapped = ensureDb(c.env, new URL(c.req.url).origin).catch((err) => { bootstrapped = null; throw err; });
-  await bootstrapped;
-  await next();
 });
 
 // ---------- APIs ----------
@@ -170,16 +149,30 @@ interface Ctx { s: Settings; cats: Category[]; banners: Record<string, unknown>[
 // In-isolate memo of the shared layout data (settings + categories + banners). Valid while cache_version is unchanged,
 // so an admin save shows up on the next request, yet most requests cost 1 row read instead of ~200.
 let baseMemo: { ver: string; at: number; data: Omit<Ctx, 'origin'> } | null = null;
-async function cacheVersion(db: D1Database) {
-  try { return (await db.prepare("SELECT value FROM settings WHERE key = 'cache_version'").first<{ value: string }>())?.value ?? '0'; } catch { return '0'; }
+const VERSION_TTL_MS = 7_500;
+type VersionSnapshot = { value: string; cacheable: boolean };
+const versionMemo = new WeakMap<object, { value: string; at: number }>();
+async function cacheVersion(db: D1Database): Promise<VersionSnapshot> {
+  const now = Date.now();
+  const binding = db as unknown as object;
+  const hit = versionMemo.get(binding);
+  if (hit && now - hit.at < VERSION_TTL_MS) return { value: hit.value, cacheable: true };
+  try {
+    const value = (await db.prepare("SELECT value FROM settings WHERE key = 'cache_version'").first<{ value: string }>())?.value ?? '0';
+    versionMemo.set(binding, { value, at: now });
+    return { value, cacheable: true };
+  } catch {
+    // Never turn a failed version read into a shared '0' cache key: that could serve hidden/stale rows.
+    return { value: '', cacheable: false };
+  }
 }
 async function base(c: C): Promise<Ctx> {
   const origin = new URL(c.req.url).origin;
-  const ver = await cacheVersion(c.env.DB);
-  if (baseMemo && baseMemo.ver === ver && Date.now() - baseMemo.at < 300_000) return { ...baseMemo.data, origin };
+  const version = await cacheVersion(c.env.DB);
+  if (baseMemo && version.cacheable && baseMemo.ver === version.value && Date.now() - baseMemo.at < 300_000) return { ...baseMemo.data, origin };
   const [s, cats, banners] = await Promise.all([getSettings(c.env.DB), getCategories(c.env.DB), getActiveBanners(c.env.DB)]);
   const data = { s, cats, banners: banners as Record<string, unknown>[] };
-  baseMemo = { ver, at: Date.now(), data };
+  if (version.cacheable) baseMemo = { ver: version.value, at: Date.now(), data };
   return { ...data, origin };
 }
 function html(x: Ctx, meta: PageMeta, body: string, status = 200, cacheable = true) {
@@ -194,16 +187,18 @@ app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   if (c.req.method !== 'GET' || url.pathname.startsWith('/api') || url.pathname.startsWith('/admin') || url.pathname.startsWith('/media') || /\.[a-z0-9]{2,5}$/i.test(url.pathname)) return next();
   if (['/cart', '/checkout', '/account', '/wishlist', '/track'].includes(url.pathname) || url.pathname.startsWith('/order/')) return next();
-  const ver = await cacheVersion(c.env.DB);
-  const memKey = `${url.pathname}${url.search}|${ver}|${BUILD}`;
+  const version = await cacheVersion(c.env.DB);
+  if (!version.cacheable) return next();
+  // Include origin: one warm isolate can receive multiple Pages hosts.
+  const memKey = `${url.origin}${url.pathname}${url.search}|${version.value}|${BUILD}`;
   const mem = htmlMemo.get(memKey);
   if (mem && Date.now() - mem.at < 300_000) return new Response(mem.body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=0, must-revalidate', 'x-bj-cache': 'MEM', 'x-bj-build': BUILD } });
-  const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}__v=${encodeURIComponent(ver)}-${BUILD}`, { method: 'GET' });
+  const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}__v=${encodeURIComponent(version.value)}-${BUILD}`, { method: 'GET' });
   const cache = (caches as unknown as { default: Cache }).default;
   const hit = await cache.match(key);
   if (hit) { const r = new Response(hit.body, hit); r.headers.set('x-bj-cache', 'HIT'); r.headers.set('cache-control', 'public, max-age=0, must-revalidate'); return r; }
   await next();
-  if (c.res.status === 200 && (c.res.headers.get('content-type') ?? '').includes('text/html')) {
+  if (c.res.status === 200 && (c.res.headers.get('content-type') ?? '').includes('text/html') && !/no-store/i.test(c.res.headers.get('cache-control') ?? '')) {
     const toCache = c.res.clone();
     if (htmlMemo.size > 80) htmlMemo.delete(htmlMemo.keys().next().value as string);
     htmlMemo.set(memKey, { at: Date.now(), body: await c.res.clone().text() });
@@ -352,7 +347,7 @@ app.all('*', async (c) => {
       const long = /^\/(assets|img|fonts)\//.test(p);
       return withHeaders(r, { 'cache-control': long ? 'public, max-age=31536000, immutable' : 'public, max-age=3600' });
     }
-    if (isGoodBot(c.req.header('user-agent') ?? '') || true) return notFound(c);
+    return notFound(c);
   }
   return c.text('Method not allowed', 405);
 });
@@ -361,7 +356,7 @@ app.onError((err, c) => {
   console.error('Unhandled', err);
   const msg = String((err as Error)?.message ?? err);
   if (/row read limit|row write limit|exceeded.*D1|D1_ERROR.*limit/i.test(msg)) {
-    const q = { 'retry-after': '3600', 'cache-control': 'no-store' };
+    const q = { 'retry-after': '30', 'cache-control': 'no-store' };
     if (new URL(c.req.url).pathname.startsWith('/api')) return c.json({ error: 'We are very busy right now. Please try again in a little while, or message us on WhatsApp.' }, 503, q);
     return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lavindia Jewellery</title><body style="font-family:sans-serif;text-align:center;padding:4rem 1.5rem;color:#3A0F2E;background:#FDEFF8"><h1 style="font-family:Georgia,serif">Lavindia Jewellery</h1><p>We are very busy right now. Please check back shortly, or order directly on WhatsApp.</p><p><a style="color:#B0126F" href="https://wa.me/918520873829">Chat on WhatsApp</a></p></body>', { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', ...q } });
   }

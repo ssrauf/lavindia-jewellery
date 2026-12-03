@@ -66,11 +66,10 @@ for (const [src, name] of fonts) {
   if (exists(p)) fs.copyFileSync(p, path.join(fontDir, name));
 }
 
-// Copy public → dist
+// Copy public → dist. Database schema and seed remain repository-only and are never deployed as assets.
 fs.rmSync(dist, { recursive: true, force: true });
 fs.cpSync(path.join(root, 'public'), dist, { recursive: true });
-console.log('public copied to dist');
-// First-run D1 bootstrap files (served only to the worker via env.ASSETS; blocked publicly).
-fs.mkdirSync(path.join(dist, '_internal'), { recursive: true });
-fs.copyFileSync(path.join(root, 'db/migrations/0001_init.sql'), path.join(dist, '_internal/schema.sql'));
-fs.copyFileSync(path.join(root, 'db/seed.sql'), path.join(dist, '_internal/seed.sql'));
+
+// /robots.txt is deliberately static and D1-free. The relative sitemap path works on Pages previews and custom hosts.
+fs.writeFileSync(path.join(dist, 'robots.txt'), `# Lavindia Jewellery — public storefront only\nUser-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\nDisallow: /checkout\nDisallow: /cart\nDisallow: /account\nDisallow: /order/\nDisallow: /search\n\nUser-agent: HTTrack\nDisallow: /\nUser-agent: SiteSucker\nDisallow: /\nUser-agent: MJ12bot\nDisallow: /\nUser-agent: AhrefsBot\nCrawl-delay: 10\nUser-agent: SemrushBot\nCrawl-delay: 10\n\nSitemap: /sitemap.xml\n`);
+console.log('public copied to dist (schema and seed remain repository-only)');
