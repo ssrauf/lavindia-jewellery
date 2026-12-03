@@ -119,9 +119,22 @@ export async function getCategories(db: D1Database, activeOnly = true): Promise<
   const own = new Map<number, number>();
   for (const r of (counts.results ?? []) as { id: number; n: number }[]) own.set(r.id, r.n);
   const list = (cats.results ?? []) as unknown as Category[];
+  const children = new Map<number, number[]>();
+  for (const c of list) if (c.parent_id) {
+    const ids = children.get(c.parent_id) ?? [];
+    ids.push(c.id);
+    children.set(c.parent_id, ids);
+  }
   const total = new Map<number, number>();
-  for (const c of list) total.set(c.id, (total.get(c.id) ?? 0) + (own.get(c.id) ?? 0));
-  for (const c of list) if (c.parent_id) total.set(c.parent_id, (total.get(c.parent_id) ?? 0) + (own.get(c.id) ?? 0));
+  const countTree = (id: number, seen = new Set<number>()): number => {
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    let n = own.get(id) ?? 0;
+    for (const child of children.get(id) ?? []) n += countTree(child, new Set(seen));
+    total.set(id, n);
+    return n;
+  };
+  for (const c of list) countTree(c.id);
   return list.map((c) => ({ ...c, product_count: total.get(c.id) ?? 0 }));
 }
 
@@ -143,8 +156,8 @@ export async function queryCatalog(db: D1Database, cq: CatalogQuery) {
   const where: string[] = [PUBLISHED_WHERE];
   const args: unknown[] = [];
   if (cq.category) {
-    where.push(`(c.slug = ? OR c.parent_id = (SELECT id FROM categories WHERE slug = ?))`);
-    args.push(cq.category, cq.category);
+    where.push(`c.id IN (WITH RECURSIVE descendants(id) AS (SELECT id FROM categories WHERE slug = ? UNION ALL SELECT child.id FROM categories child JOIN descendants d ON child.parent_id = d.id) SELECT id FROM descendants)`);
+    args.push(cq.category);
   }
   if (cq.q) {
     const like = `%${cq.q.replace(/[%_]/g, '')}%`;
@@ -162,8 +175,8 @@ export async function queryCatalog(db: D1Database, cq: CatalogQuery) {
   if (cq.featured) where.push('p.is_featured = 1');
   if (cq.badge) { where.push('p.badges LIKE ?'); args.push(`%"${cq.badge.replace(/[^A-Za-z]/g, '')}"%`); }
   const order = ({
-    price_asc: 'p.price ASC', price_desc: 'p.price DESC', popular: 'p.sales_count DESC, p.id DESC',
-    discount: '(CAST(p.mrp - p.price AS REAL) / MAX(p.mrp, 1)) DESC', new: 'p.created_at DESC, p.id DESC',
+    price_asc: 'p.price ASC, p.id ASC', price_desc: 'p.price DESC, p.id DESC', popular: 'p.sales_count DESC, p.id DESC',
+    discount: '(CAST(p.mrp - p.price AS REAL) / MAX(p.mrp, 1)) DESC, p.id DESC', new: 'p.created_at DESC, p.id DESC',
   } as Record<string, string>)[cq.sort ?? 'new'] ?? 'p.created_at DESC, p.id DESC';
   const limit = Math.min(Math.max(cq.limit ?? 24, 1), 24);
   const page = Math.max(cq.page ?? 1, 1);

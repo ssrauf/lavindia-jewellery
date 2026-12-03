@@ -7,7 +7,9 @@ import { z } from 'zod';
 import type { Env } from '../lib/util';
 import { generateUniqueCode, slugify, parseJSON, randomId, nowIso } from '../lib/util';
 import { getSettings, saveSettings, mapProduct, PRODUCT_SELECT, audit, getCategories } from '../lib/data';
+import { invalidateCatalogRead } from '../lib/catalog-read';
 import { createSession, readSession, destroySession, verifyPassword, verifyGoogleToken, rateLimit, clientIp, hashPassword, type SessionRow } from '../lib/security';
+import { settingsPatchSchema, settingsSchema, mergeSettingsPatch } from '../lib/settings-validation';
 
 type Vars = { admin: SessionRow };
 export const adminApi = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -64,8 +66,9 @@ adminApi.use('*', async (c, next) => {
   }
   c.set('admin', s);
   await next();
-  if (c.req.method !== 'GET' && c.res.status < 400) {
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.res.status < 400) {
     await c.env.DB.prepare("INSERT INTO settings (key, value) VALUES ('cache_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(Date.now())).run();
+    invalidateCatalogRead(c.env.DB);
   }
 });
 
@@ -438,14 +441,18 @@ adminApi.put('/orders/:id{[0-9]+}', async (c) => {
 // ---------- settings & pages ----------
 adminApi.get('/settings', async (c) => c.json(await getSettings(c.env.DB)));
 adminApi.put('/settings', async (c) => {
-  const patch = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!patch || typeof patch !== 'object') return c.json({ error: 'Invalid settings' }, 400);
-  if ('whatsapp_number' in patch) patch.whatsapp_number = String(patch.whatsapp_number).replace(/\D/g, '').slice(0, 15);
-  if (JSON.stringify(patch).length > 100_000) return c.json({ error: 'Settings too large' }, 413);
+  const raw = await c.req.json().catch(() => null);
+  if (raw && JSON.stringify(raw).length > 100_000) return c.json({ error: 'Settings too large' }, 413);
+  const parsed = settingsPatchSchema.safeParse(raw);
+  if (!parsed.success) return c.json({ error: 'Invalid settings', details: parsed.error.flatten() }, 400);
   const before = await getSettings(c.env.DB);
-  await saveSettings(c.env.DB, patch);
+  const current = settingsSchema.safeParse(before);
+  if (!current.success) return c.json({ error: 'Stored settings are invalid; nothing was changed.' }, 500);
+  const merged = settingsSchema.safeParse(mergeSettingsPatch(current.data, parsed.data));
+  if (!merged.success) return c.json({ error: 'Invalid settings', details: merged.error.flatten() }, 400);
+  await saveSettings(c.env.DB, parsed.data);
   const after = await getSettings(c.env.DB);
-  await audit(c.env.DB, c.get('admin').email, 'update', 'settings', Object.keys(patch).join(','), before, after);
+  await audit(c.env.DB, c.get('admin').email, 'update', 'settings', Object.keys(parsed.data).join(','), before, after);
   return c.json(after);
 });
 

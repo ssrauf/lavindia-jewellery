@@ -11,7 +11,7 @@
     "build:admin": "cd apps/admin && (test -d node_modules || npm ci --no-audit --no-fund) && npm run build && rm -rf ../../dist/admin && cp -r dist ../../dist/admin",
     "build:static": "node scripts/build-static.mjs",
     "build": "npm run build:static && npm run build:client && npm run build:admin && npm run build:worker",
-    "test": "esbuild src/server/lib/pricing.ts --format=esm --outfile=.test-build/pricing.mjs --log-level=warning && esbuild src/server/lib/util.ts --format=esm --outfile=.test-build/util.mjs --log-level=warning && node --test tests/*.test.mjs",
+    "test": "esbuild src/server/lib/pricing.ts --format=esm --outfile=.test-build/pricing.mjs --log-level=warning && esbuild src/server/lib/util.ts --format=esm --outfile=.test-build/util.mjs --log-level=warning && esbuild src/server/lib/data.ts --bundle --format=esm --outfile=.test-build/data.mjs --log-level=warning && esbuild src/server/lib/settings-validation.ts --format=esm --outfile=.test-build/settings-validation.mjs --log-level=warning && node --test tests/*.test.mjs",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && npm --prefix apps/admin run typecheck",
     "dev": "wrangler pages dev dist --d1 DB=bhavana-db"
   },

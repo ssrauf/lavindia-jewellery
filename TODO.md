@@ -3,7 +3,8 @@
 ## December release gates
 - [x] P0: benchmark ten candidates and verify the current repository, Cloudflare project, source licensing and seeded catalogue.
 - [x] P1 foundation: strict server/admin checks, clean audits, safe release routing.
-- [ ] P2–P8: see [acceptance ledger](docs/ACCEPTANCE.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md). No later phase is implied by baseline test success.
+- [x] P2: seed and category rollups verified; public catalogue lookup measured and protected APIs tested.
+- [ ] P3–P8: see [acceptance ledger](docs/ACCEPTANCE.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md). No later phase is implied by baseline test success.
 
 
 ## Owner actions (one-time)

@@ -7,7 +7,8 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { Env } from './lib/util';
 import { e, normalizeCodeQuery } from './lib/util';
-import { getSettings, getCategories, getActiveBanners, queryCatalog, getProductBy, getRelated, type Settings, type Category, type Product } from './lib/data';
+import { getSettings, getCategories, getActiveBanners, type Settings, type Category, type Product } from './lib/data';
+import { readCatalog, readCategories, readProduct, readRelated } from './lib/catalog-read';
 import { securityHeaders, isSuspiciousClient } from './lib/security';
 import { publicApi, STATES } from './routes/public';
 import { adminApi } from './routes/admin';
@@ -101,7 +102,7 @@ app.get('/sitemap.xml', async (c) => {
   const o = new URL(c.req.url).origin;
   const db = c.env.DB;
   const [cats, prods, pages] = await Promise.all([
-    getCategories(db),
+    readCategories(db),
     db.prepare(`SELECT p.slug, p.name, p.images, p.updated_at FROM products p WHERE (p.status = 'published' OR (p.status='scheduled' AND p.publish_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))) ORDER BY p.id DESC LIMIT 5000`).all<{ slug: string; name: string; images: string; updated_at: string }>(),
     db.prepare('SELECT slug, updated_at FROM pages').all<{ slug: string; updated_at: string }>(),
   ]);
@@ -170,7 +171,7 @@ async function base(c: C): Promise<Ctx> {
   const origin = new URL(c.req.url).origin;
   const version = await cacheVersion(c.env.DB);
   if (baseMemo && version.cacheable && baseMemo.ver === version.value && Date.now() - baseMemo.at < 300_000) return { ...baseMemo.data, origin };
-  const [s, cats, banners] = await Promise.all([getSettings(c.env.DB), getCategories(c.env.DB), getActiveBanners(c.env.DB)]);
+  const [s, cats, banners] = await Promise.all([getSettings(c.env.DB), readCategories(c.env.DB), getActiveBanners(c.env.DB)]);
   const data = { s, cats, banners: banners as Record<string, unknown>[] };
   if (version.cacheable) baseMemo = { ver: version.value, at: Date.now(), data };
   return { ...data, origin };
@@ -211,9 +212,9 @@ app.use('*', async (c, next) => {
 app.get('/', async (c) => {
   const x = await base(c);
   const [fresh, best, featured] = await Promise.all([
-    queryCatalog(c.env.DB, { sort: 'new', limit: 12 }),
-    queryCatalog(c.env.DB, { sort: 'popular', limit: 8 }),
-    queryCatalog(c.env.DB, { featured: true, sort: 'popular', limit: 6 }),
+    readCatalog(c.env.DB, { sort: 'new', limit: 12 }),
+    readCatalog(c.env.DB, { sort: 'popular', limit: 8 }),
+    readCatalog(c.env.DB, { featured: true, sort: 'popular', limit: 6 }),
   ]);
   const hero = x.banners.find((b) => b.type === 'hero');
   const ld = [{ '@context': 'https://schema.org', '@type': 'WebSite', name: x.s.brand_name, url: x.origin, potentialAction: { '@type': 'SearchAction', target: `${x.origin}/search?q={search_term_string}`, 'query-input': 'required name=search_term_string' } }];
@@ -232,7 +233,7 @@ function parseShopQuery(c: C) {
 async function listing(c: C, x: Ctx, opts: { cat?: Category; q?: string; title: string; intro: string; path: string; crumbs: [string, string][]; noindex?: boolean }) {
   const q = parseShopQuery(c);
   const page = Math.min(500, Math.max(1, Number(q.page) || 1));
-  const result = await queryCatalog(c.env.DB, {
+  const result = await readCatalog(c.env.DB, {
     category: opts.cat?.slug, q: opts.q, sort: q.sort, max: q.max ? Number(q.max) : undefined, colour: q.colour, occasion: q.occasion,
     in_stock: q.in_stock === '1', page, limit: 24, badge: q.badge,
   });
@@ -263,7 +264,7 @@ app.get('/search', async (c) => {
   const x = await base(c);
   const q = (c.req.query('q') ?? '').trim().slice(0, 60);
   const code = normalizeCodeQuery(q);
-  if (code) { const p = await getProductBy(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 302); }
+  if (code) { const p = await readProduct(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 302); }
   return listing(c, x, { q: q || undefined, title: q ? `Results for “${q}”` : 'Search', intro: q ? 'Matching designs from our collection.' : 'Search by name, category, colour or product code.', path: '/search', crumbs: [['Home', '/'], ['Search', '/search']], noindex: true });
 });
 
@@ -281,15 +282,15 @@ function productLd(x: Ctx, p: Product) {
 app.get('/p/:slug', async (c) => {
   const x = await base(c);
   const slug = c.req.param('slug');
-  let p = await getProductBy(c.env.DB, 'slug', slug);
-  if (!p) { const code = normalizeCodeQuery(slug); if (code) { p = await getProductBy(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 301); } }
+  let p = await readProduct(c.env.DB, 'slug', slug);
+  if (!p) { const code = normalizeCodeQuery(slug); if (code) { p = await readProduct(c.env.DB, 'code', code); if (p) return c.redirect(`/p/${p.slug}`, 301); } }
   if (!p) return notFound(c, x);
-  const related = await getRelated(c.env.DB, p, 10);
+  const related = await readRelated(c.env.DB, p, 10);
   const title = p.seo_title || `${p.name} (${p.code}) | ${x.s.brand_name}`;
   const desc = p.seo_desc || `${p.name} — ${p.material || 'premium finish'}${p.colour ? `, ${p.colour.toLowerCase()} tone` : ''}. ₹${p.price.toLocaleString('en-IN')}. Product code ${p.code}. Order on WhatsApp & pay by UPI. Shipping across India.`;
   return html(x, { title, description: desc.slice(0, 300), path: `/p/${p.slug}`, image: p.images[0]?.url, jsonld: productLd(x, p), type: 'product', bodyClass: 'pg-pdp', preload: p.images[0] ? `<link rel="preload" as="image" href="${e(p.images[0].url)}">` : '' }, V.product(x.s, p, related));
 });
-app.get('/product/:code', async (c) => { const code = normalizeCodeQuery(c.req.param('code')); const p = code ? await getProductBy(c.env.DB, 'code', code) : null; return p ? c.redirect(`/p/${p.slug}`, 301) : c.redirect('/shop', 302); });
+app.get('/product/:code', async (c) => { const code = normalizeCodeQuery(c.req.param('code')); const p = code ? await readProduct(c.env.DB, 'code', code) : null; return p ? c.redirect(`/p/${p.slug}`, 301) : c.redirect('/shop', 302); });
 
 app.get('/about', async (c) => {
   const x = await base(c);

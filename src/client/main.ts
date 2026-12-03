@@ -425,14 +425,14 @@ if (succ) {
 // ---------- track / account ----------
 const tr = $('[data-track]');
 if (tr) {
-  tr.innerHTML = `<form class="track-form" data-track-form><input name="no" placeholder="LJ-YYMMDD-1234" required pattern="LJ-[0-9]{6}-[0-9]{4}" autocapitalize="characters" aria-label="Order ID"><button class="btn" type="submit">Track</button></form><div data-track-out></div>`;
+  tr.innerHTML = `<form class="track-form" data-track-form><input name="no" placeholder="LJ-YYMMDD-1234" required pattern="LJ-[0-9]{6}-[0-9]{4}" autocapitalize="characters" aria-label="Order ID"><input name="phone" placeholder="10-digit mobile" pattern="[6-9][0-9]{9}" inputmode="tel" autocomplete="tel" aria-label="Phone used at checkout"><button class="btn" type="submit">Track</button></form><div data-track-out></div>`;
   const last = store.get<{ order_no: string }[]>('bj_orders', [])[0]; if (last) ($('input', tr) as HTMLInputElement).value = last.order_no;
   $('[data-track-form]')!.addEventListener('submit', async (ev) => {
-    ev.preventDefault(); const no = String(new FormData(ev.target as HTMLFormElement).get('no')).trim().toUpperCase(); const out = $('[data-track-out]')!;
-    const r = await fetch(`/api/orders/${encodeURIComponent(no)}`);
+    ev.preventDefault(); const fd = new FormData(ev.target as HTMLFormElement); const no = String(fd.get('no')).trim().toUpperCase(); const phone = String(fd.get('phone') ?? '').replace(/\D/g, ''); const out = $('[data-track-out]')!;
+    const r = await fetch('/api/orders/track', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ order_no: no, ...(phone ? { phone } : {}) }) });
     if (!r.ok) { out.innerHTML = '<p class="warn">We couldn\'t find that order. Please check the ID or message us on WhatsApp.</p>'; return; }
     const j = await r.json(); const steps = ['Pending', 'Paid', 'Packed', 'Shipped', 'Delivered']; const at = steps.indexOf(j.status);
-    out.innerHTML = `<div class="track-card"><p class="eyebrow">Order ${esc(j.order_no)}</p><h2 class="h3">${esc(j.status === 'Pending' ? 'Awaiting payment confirmation' : j.status)}</h2>${j.status === 'Cancelled' ? '' : `<ol class="steps">${steps.map((s, i) => `<li class="${i < at ? 'done' : i === at ? 'on' : ''}">${s}</li>`).join('')}</ol>`}${j.tracking ? `<p>Tracking: <strong>${esc(j.tracking)}</strong></p>` : ''}<p>Total ${inr(j.total)} · ${new Date(j.created_at).toLocaleDateString('en-IN')}</p></div>`;
+    out.innerHTML = `<div class="track-card"><p class="eyebrow">Order ${esc(j.order_no)}</p><h2 class="h3">${esc(j.status === 'Pending' ? 'Awaiting payment confirmation' : j.status)}</h2>${j.status === 'Cancelled' ? '' : `<ol class="steps">${steps.map((s, i) => `<li class="${i < at ? 'done' : i === at ? 'on' : ''}">${s}</li>`).join('')}</ol>`}${j.tracking ? `<p>Tracking: <strong>${esc(j.tracking)}</strong></p>` : ''}</div>`;
   });
 }
 const acc = $('[data-account]');

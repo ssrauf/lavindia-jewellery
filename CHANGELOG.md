@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+- P2: bounded catalogue reads for public routes with SQL overflow fallback, strict settings validation and customer-bound order tracking; added a 351-file image inventory and synthetic data regressions.
+
 - P1: split preview D1 from production; remove customer-triggered schema/seed installation and deployable SQL, route static assets directly, bound warm version reads to 7.5 seconds, replace the restricted chart library and add strict server/admin type checks. Both npm audits passed on 3 Dec UTC; 12 tests passed.
 
 - P0: revalidated the ten admin candidates, Spike rights, Cloudflare limits, release baseline and implementation plan. No production deployment.

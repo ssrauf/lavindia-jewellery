@@ -6,22 +6,46 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { Env } from '../lib/util';
 import { normalizeCodeQuery, randomCodeDigits } from '../lib/util';
-import { getSettings, getCategories, getActiveBanners, queryCatalog, getProductBy, getRelated, mapProduct, PRODUCT_SELECT, PUBLISHED_WHERE } from '../lib/data';
+import { getSettings, getActiveBanners, mapProduct, PRODUCT_SELECT, PUBLISHED_WHERE } from '../lib/data';
+import { readCatalog, readCategories, readProduct, readRelated } from '../lib/catalog-read';
 import { buildLines, couponDiscount, shippingFor, orderNumber, whatsappUrl, type CatalogItem, type CouponRow } from '../lib/pricing';
 import { rateLimit, clientIp, verifyGoogleToken, createSession, readSession, destroySession } from '../lib/security';
 import { parseJSON } from '../lib/util';
 
 export const publicApi = new Hono<{ Bindings: Env }>();
 
+const browseRate = new Map<string, { count: number; resetAt: number }>();
+const BROWSE_WINDOW_MS = 60_000;
+const BROWSE_LIMIT = 240;
+function localBrowseRate(key: string): boolean {
+  const now = Date.now();
+  const hit = browseRate.get(key);
+  if (!hit || hit.resetAt <= now) {
+    if (browseRate.size >= 2048) {
+      let oldest = browseRate.keys().next().value as string | undefined;
+      if (oldest) browseRate.delete(oldest);
+    }
+    browseRate.set(key, { count: 1, resetAt: now + BROWSE_WINDOW_MS });
+    return true;
+  }
+  if (hit.count >= BROWSE_LIMIT) return false;
+  hit.count++;
+  return true;
+}
+
 publicApi.use('*', async (c, next) => {
-  const ok = await rateLimit(c.env.DB, `api:${clientIp(c)}`, 240, 60);
+  // Public GETs are bounded per worker. Durable D1 limits remain on sensitive
+  // routes below (orders, login, uploads) and on all non-read API methods.
+  const ok = c.req.method === 'GET'
+    ? localBrowseRate(`api:${clientIp(c)}`)
+    : await rateLimit(c.env.DB, `api:${clientIp(c)}`, 240, 60);
   if (!ok) return c.json({ error: 'Too many requests. Please slow down.' }, 429);
   await next();
   if (!c.res.headers.has('Cache-Control')) c.res.headers.set('Cache-Control', 'no-store');
 });
 
 publicApi.get('/settings/public', async (c) => {
-  const [settings, banners, categories] = await Promise.all([getSettings(c.env.DB), getActiveBanners(c.env.DB), getCategories(c.env.DB)]);
+  const [settings, banners, categories] = await Promise.all([getSettings(c.env.DB), getActiveBanners(c.env.DB), readCategories(c.env.DB)]);
   return c.json({ ...settings, banners, categories });
 });
 
@@ -37,15 +61,15 @@ publicApi.get('/catalog', async (c) => {
   const p = catalogQ.safeParse(c.req.query());
   if (!p.success) return c.json({ error: 'Invalid filters' }, 400);
   const d = p.data;
-  return c.json(await queryCatalog(c.env.DB, { ...d, in_stock: d.in_stock === '1' }));
+  return c.json(await readCatalog(c.env.DB, { ...d, in_stock: d.in_stock === '1' }));
 });
 
 publicApi.get('/products/:code', async (c) => {
   const code = normalizeCodeQuery(c.req.param('code'));
   if (!code) return c.json({ error: 'Not found' }, 404);
-  const product = await getProductBy(c.env.DB, 'code', code);
+  const product = await readProduct(c.env.DB, 'code', code);
   if (!product) return c.json({ error: 'Not found' }, 404);
-  return c.json({ product, related: await getRelated(c.env.DB, product) });
+  return c.json({ product, related: await readRelated(c.env.DB, product) });
 });
 
 publicApi.get('/search', async (c) => {
@@ -53,13 +77,13 @@ publicApi.get('/search', async (c) => {
   if (q.length < 2) return c.json({ items: [] });
   const code = normalizeCodeQuery(q);
   if (code) {
-    const p = await getProductBy(c.env.DB, 'code', code);
+    const p = await readProduct(c.env.DB, 'code', code);
     if (p) return c.json({ items: [p] });
   }
-  let res = await queryCatalog(c.env.DB, { q, sort: 'popular', limit: 8 });
+  let res = await readCatalog(c.env.DB, { q, sort: 'popular', limit: 8 });
   if (!res.items.length && q.length > 3) {
     // typo tolerance: progressively shorter stems ("jhumka" ← "jhumkaa", "neckles" → "neck")
-    for (let n = q.length - 1; n >= 3 && !res.items.length; n--) res = await queryCatalog(c.env.DB, { q: q.slice(0, n), sort: 'popular', limit: 8 });
+    for (let n = q.length - 1; n >= 3 && !res.items.length; n--) res = await readCatalog(c.env.DB, { q: q.slice(0, n), sort: 'popular', limit: 8 });
   }
   return c.json({ items: res.items });
 });
@@ -151,12 +175,48 @@ publicApi.post('/orders', async (c) => {
   return c.json({ order_no, total: priced.total, message: wa.message, whatsapp_url: wa.url, warnings: priced.warnings });
 });
 
+const trackingRequestSchema = z.object({
+  order_no: z.string().regex(/^LJ-\d{6}-\d{4}$/),
+  phone: z.string().regex(/^[6-9]\d{9}$/).optional(),
+}).strict();
+
+const trackingResult = (o: Record<string, unknown>) => ({
+  order_no: String(o.order_no),
+  status: String(o.status),
+  tracking: String(o.tracking ?? ''),
+});
+
+publicApi.post('/orders/track', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  if (!(await rateLimit(c.env.DB, `track:${clientIp(c)}`, 12, 600))) return c.json({ error: 'Too many tracking attempts. Try again in a few minutes.' }, 429);
+  const parsed = trackingRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: 'Enter a valid order ID and the phone used at checkout.' }, 400);
+  const session = await readSession(c, 'customer');
+  let o: Record<string, unknown> | null = null;
+  if (session) {
+    o = await c.env.DB.prepare('SELECT order_no, status, tracking FROM orders WHERE order_no = ? AND user_email = ?')
+      .bind(parsed.data.order_no, session.email).first<Record<string, unknown>>();
+  }
+  if (!o && parsed.data.phone) {
+    o = await c.env.DB.prepare('SELECT order_no, status, tracking FROM orders WHERE order_no = ? AND phone = ?')
+      .bind(parsed.data.order_no, parsed.data.phone).first<Record<string, unknown>>();
+  }
+  if (!o) return c.json({ error: 'Order not found or verification failed.' }, 404);
+  return c.json(trackingResult(o));
+});
+
+/** Legacy URL-based lookup is retained only for signed-in owners; guest lookup must use the POST proof. */
 publicApi.get('/orders/:no', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  if (!(await rateLimit(c.env.DB, `track-get:${clientIp(c)}`, 30, 600))) return c.json({ error: 'Too many tracking attempts. Try again in a few minutes.' }, 429);
   const no = c.req.param('no');
   if (!/^LJ-\d{6}-\d{4}$/.test(no)) return c.json({ error: 'Not found' }, 404);
-  const o = await c.env.DB.prepare('SELECT order_no, items, subtotal, discount, shipping, total, status, created_at, tracking FROM orders WHERE order_no = ?').bind(no).first<Record<string, unknown>>();
+  const session = await readSession(c, 'customer');
+  if (!session) return c.json({ error: 'Sign in or verify with the phone used at checkout.' }, 401);
+  const o = await c.env.DB.prepare('SELECT order_no, status, tracking FROM orders WHERE order_no = ? AND user_email = ?')
+    .bind(no, session.email).first<Record<string, unknown>>();
   if (!o) return c.json({ error: 'Not found' }, 404);
-  return c.json({ ...o, items: parseJSON(o.items, []) });
+  return c.json(trackingResult(o));
 });
 
 publicApi.get('/pin/:pin', async (c) => {
