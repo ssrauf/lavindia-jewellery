@@ -41,10 +41,14 @@ function followHtml(msg: string) {
 // ---------- drawers / overlays ----------
 const scrim = $('[data-scrim]')!;
 let openEl: HTMLElement | null = null; let lastFocus: HTMLElement | null = null;
+const focusable = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
+function panelFocusables(el: HTMLElement) {
+  return $$(focusable, el).filter((node) => !node.hidden && node.getClientRects().length > 0) as HTMLElement[];
+}
 function openPanel(id: string) {
   const el = document.getElementById(id); if (!el) return;
   closePanel();
-  lastFocus = document.activeElement as HTMLElement;
+  lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   el.classList.add('open'); el.setAttribute('aria-hidden', 'false');
   scrim.hidden = false; requestAnimationFrame(() => scrim.classList.add('on'));
   document.body.classList.add('locked'); openEl = el;
@@ -56,7 +60,9 @@ function closePanel() {
   if (!openEl) return;
   openEl.classList.remove('open'); openEl.setAttribute('aria-hidden', 'true');
   scrim.classList.remove('on'); setTimeout(() => { if (!openEl) scrim.hidden = true; }, 250);
-  document.body.classList.remove('locked'); openEl = null; lastFocus?.focus?.();
+  document.body.classList.remove('locked'); openEl = null;
+  if (lastFocus?.isConnected) lastFocus.focus();
+  lastFocus = null;
 }
 document.addEventListener('click', (ev) => {
   const t = ev.target as HTMLElement;
@@ -65,7 +71,15 @@ document.addEventListener('click', (ev) => {
   if (t.closest('[data-close]')) { const d = t.closest('dialog'); if (d) (d as HTMLDialogElement).close(); else closePanel(); return; }
   if (t === scrim) closePanel();
 });
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closePanel(); });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') { closePanel(); return; }
+  if (ev.key !== 'Tab' || !openEl) return;
+  const nodes = panelFocusables(openEl);
+  if (!nodes.length) { ev.preventDefault(); return; }
+  const first = nodes[0], last = nodes[nodes.length - 1];
+  if (ev.shiftKey && (document.activeElement === first || !openEl.contains(document.activeElement))) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && (document.activeElement === last || !openEl.contains(document.activeElement))) { ev.preventDefault(); first.focus(); }
+});
 // swipe-to-close drawers on touch
 for (const d of $$('.drawer, .sheet')) {
   let x0 = 0, y0 = 0;
@@ -108,7 +122,7 @@ function addToCart(p: Mini, qty = 1, variant = '') {
   if (hit) hit.qty = Math.min(10, hit.qty + qty); else c.push({ ...p, variant, qty: Math.min(10, qty) });
   setCart(c);
   for (const el of $$('[data-cart-count]')) { el.classList.remove('bump'); void (el as HTMLElement).offsetWidth; el.classList.add('bump'); }
-  navigator.vibrate?.(12);
+  if (!reduced) navigator.vibrate?.(12);
   const first = !sessionStorage.getItem('bj_follow');
   if (first) sessionStorage.setItem('bj_follow', '1');
   toast(first ? followHtml(`${I.check} Added to bag — <a href="/checkout">Checkout</a>`) : `${I.check} Added to bag · <a href="/checkout">Checkout</a>`, first ? 5200 : 2600);
@@ -291,8 +305,8 @@ if (canHover) for (const r of $$('[data-rail]')) {
   wrap.innerHTML = `<button type="button" class="icon-btn" aria-label="Scroll left">${ICON('<path d="m15 6-6 6 6 6"/>')}</button><button type="button" class="icon-btn" aria-label="Scroll right">${ICON('<path d="m9 6 6 6-6 6"/>')}</button>`;
   r.parentElement?.querySelector('.sec-hd')?.append(wrap);
   const [l, rt] = $$<HTMLButtonElement>('button', wrap);
-  l.onclick = () => r.scrollBy({ left: -r.clientWidth * 0.8, behavior: 'smooth' });
-  rt.onclick = () => r.scrollBy({ left: r.clientWidth * 0.8, behavior: 'smooth' });
+  l.onclick = () => r.scrollBy({ left: -r.clientWidth * 0.8, behavior: reduced ? 'auto' : 'smooth' });
+  rt.onclick = () => r.scrollBy({ left: r.clientWidth * 0.8, behavior: reduced ? 'auto' : 'smooth' });
 }
 
 // ---------- reveal on scroll ----------
@@ -308,7 +322,7 @@ function syncWishButtons() { const codes = new Set(getWish().map((w) => w.code))
 function toggleWish(code: string, data: Mini | null) {
   let w = getWish();
   if (w.some((x) => x.code === code)) { w = w.filter((x) => x.code !== code); toast('Removed from wishlist'); }
-  else if (data) { w.unshift(data); toast(`${I.check} Saved to wishlist · <a href="/wishlist">View</a>`); navigator.vibrate?.(10); }
+  else if (data) { w.unshift(data); toast(`${I.check} Saved to wishlist · <a href="/wishlist">View</a>`); if (!reduced) navigator.vibrate?.(10); }
   store.set('bj_wish', w.slice(0, 100)); syncWishButtons(); updateCounts(); renderWishPage();
 }
 function miniCard(p: Mini, opts: { wish?: boolean } = {}) {
@@ -464,9 +478,6 @@ if (pop && !/^\/(checkout|order)/.test(location.pathname)) {
 const fl = $('[data-float]');
 if (fl) { if (sessionStorage.getItem('bj_float_x')) fl.remove(); else { setTimeout(() => fl.classList.add('show'), 2500); $('[data-float-close]', fl)?.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); fl.remove(); sessionStorage.setItem('bj_float_x', '1'); }); } }
 
-// ---------- light content protection (deters casual image saving; never blocks accessibility) ----------
-document.addEventListener('contextmenu', (ev) => { if ((ev.target as HTMLElement).tagName === 'IMG') ev.preventDefault(); });
-document.addEventListener('dragstart', (ev) => { if ((ev.target as HTMLElement).tagName === 'IMG') ev.preventDefault(); });
 console.log('%cLavindia Jewellery', 'font:600 20px Georgia;color:#B0126F', '\n© All rights reserved. Design, images and code are proprietary. Developed by Syed.');
 
 // ---------- init ----------

@@ -12,6 +12,8 @@ import {
   mapProduct,
   PRODUCT_SELECT,
   queryCatalog,
+  catalogSearchMatches,
+  sanitizeCatalogQuery,
   type CatalogQuery,
   type Category,
   type Product,
@@ -205,7 +207,6 @@ function descendants(categories: Category[], slug: string): Set<number> | null {
   return out;
 }
 
-function lower(v: unknown): string { return String(v ?? '').toLowerCase(); }
 function matches(p: Product, q: CatalogQuery, categories: Category[], now: number): boolean {
   if (!visible(p, now)) return false;
   if (q.category) {
@@ -213,15 +214,13 @@ function matches(p: Product, q: CatalogQuery, categories: Category[], now: numbe
     if (!ids?.has(p.category_id)) return false;
   }
   if (q.q) {
-    const needle = lower(q.q).replace(/[%_]/g, '');
     const cat = categories.find((c) => c.id === p.category_id);
-    const text = [p.name, p.tags.join(' '), cat?.name, p.material, p.colour].map(lower);
-    const digits = q.q.replace(/\D/g, '');
-    if (!text.some((v) => v.includes(needle)) && !(digits.length >= 3 && p.code.includes(digits))) return false;
+    if (!catalogSearchMatches(q.q, { name: p.name, tags: p.tags, category: cat?.name, material: p.material, purity: p.purity, colour: p.colour, code: p.code })) return false;
   }
   if (q.min != null && !Number.isNaN(q.min) && p.price < q.min) return false;
   if (q.max != null && !Number.isNaN(q.max) && p.price > q.max) return false;
   if (q.material && p.material !== q.material) return false;
+  if (q.purity && p.purity !== q.purity) return false;
   if (q.occasion && p.occasion !== q.occasion) return false;
   if (q.colour && p.colour !== q.colour) return false;
   if (q.in_stock && p.stock <= 0) return false;
@@ -245,11 +244,12 @@ function compare(a: Product, b: Product, sort: string): number {
 }
 
 function fromSnapshot(snapshot: Snapshot, cq: CatalogQuery) {
+  const query = sanitizeCatalogQuery(cq);
   const now = Date.now();
-  const filtered = snapshot.products.filter((p) => matches(p, cq, snapshot.categories, now));
-  filtered.sort((a, b) => compare(a, b, cq.sort ?? 'new'));
-  const limit = Math.min(Math.max(cq.limit ?? 24, 1), 24);
-  const page = Math.max(cq.page ?? 1, 1);
+  const filtered = snapshot.products.filter((p) => matches(p, query, snapshot.categories, now));
+  filtered.sort((a, b) => compare(a, b, query.sort ?? 'new'));
+  const limit = Math.min(Math.max(query.limit ?? 24, 1), 24);
+  const page = Math.min(Math.max(query.page ?? 1, 1), 500);
   const total = filtered.length;
   const start = (page - 1) * limit;
   return { items: filtered.slice(start, start + limit), total, page, pages: Math.max(1, Math.ceil(total / limit)) };

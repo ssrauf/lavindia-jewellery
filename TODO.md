@@ -4,7 +4,8 @@
 - [x] P0: benchmark ten candidates and verify the current repository, Cloudflare project, source licensing and seeded catalogue.
 - [x] P1 foundation: strict server/admin checks, clean audits, safe release routing.
 - [x] P2: seed and category rollups verified; public catalogue lookup measured and protected APIs tested.
-- [ ] P3–P8: see [acceptance ledger](docs/ACCEPTANCE.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md). No later phase is implied by baseline test success.
+- [x] P3 storefront integration: accessible controls, catalogue filters, and honest demo/social defaults; full AA and performance measured separately in P7.
+- [ ] P4–P8: see [acceptance ledger](docs/ACCEPTANCE.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md). No later phase is implied by baseline test success.
 
 
 ## Owner actions (one-time)

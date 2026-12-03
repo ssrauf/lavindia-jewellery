@@ -51,8 +51,8 @@ publicApi.get('/settings/public', async (c) => {
 
 const catalogQ = z.object({
   category: z.string().max(80).optional(), q: z.string().max(80).optional(), sort: z.string().max(20).optional(),
-  min: z.coerce.number().int().min(0).optional(), max: z.coerce.number().int().min(0).optional(),
-  material: z.string().max(60).optional(), occasion: z.string().max(40).optional(), colour: z.string().max(40).optional(),
+  min: z.coerce.number().int().min(0).max(10_000_000).optional(), max: z.coerce.number().int().min(0).max(10_000_000).optional(),
+  material: z.string().max(60).optional(), purity: z.string().max(40).optional(), occasion: z.string().max(40).optional(), colour: z.string().max(40).optional(),
   in_stock: z.string().optional(), page: z.coerce.number().int().min(1).max(500).optional(), limit: z.coerce.number().int().min(1).max(24).optional(),
   badge: z.string().max(20).optional(),
 });
@@ -80,11 +80,10 @@ publicApi.get('/search', async (c) => {
     const p = await readProduct(c.env.DB, 'code', code);
     if (p) return c.json({ items: [p] });
   }
-  let res = await readCatalog(c.env.DB, { q, sort: 'popular', limit: 8 });
-  if (!res.items.length && q.length > 3) {
-    // typo tolerance: progressively shorter stems ("jhumka" ← "jhumkaa", "neckles" → "neck")
-    for (let n = q.length - 1; n >= 3 && !res.items.length; n--) res = await readCatalog(c.env.DB, { q: q.slice(0, n), sort: 'popular', limit: 8 });
-  }
+  // Snapshot reads may apply bounded one-edit name-token tolerance. SQL
+  // fallback deliberately stays exact so a large catalogue never claims a
+  // fuzzy result it did not evaluate.
+  const res = await readCatalog(c.env.DB, { q, sort: 'popular', limit: 8 });
   return c.json({ items: res.items });
 });
 

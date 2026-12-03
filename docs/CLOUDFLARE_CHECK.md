@@ -6,7 +6,7 @@
 
 ## Configuration status
 
-The following is **user-provided context**, not an account inspection: the existing site is a Direct Upload Pages project with a D1 database, and D1 has previously exhausted its allowance. No Cloudflare account, project, database, bucket, zone, deployment, or application was changed or inspected as part of this phase.
+The research comparison did not use account credentials. A separate account inspection on 3 December confirmed the existing Pages Direct Upload deployment and production D1 binding. P1 assigned previews their own D1 database and removed preview owner credentials; no production orders or settings were copied.
 
 The limits and product behaviors below are **provider-documented possibilities**. They do not prove which Cloudflare plan, actual usage, bindings, routes, custom domains, or security settings are currently enabled in the account.
 

@@ -71,5 +71,5 @@ fs.rmSync(dist, { recursive: true, force: true });
 fs.cpSync(path.join(root, 'public'), dist, { recursive: true });
 
 // /robots.txt is deliberately static and D1-free. The relative sitemap path works on Pages previews and custom hosts.
-fs.writeFileSync(path.join(dist, 'robots.txt'), `# Lavindia Jewellery — public storefront only\nUser-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\nDisallow: /checkout\nDisallow: /cart\nDisallow: /account\nDisallow: /order/\nDisallow: /search\n\nUser-agent: HTTrack\nDisallow: /\nUser-agent: SiteSucker\nDisallow: /\nUser-agent: MJ12bot\nDisallow: /\nUser-agent: AhrefsBot\nCrawl-delay: 10\nUser-agent: SemrushBot\nCrawl-delay: 10\n\nSitemap: /sitemap.xml\n`);
+fs.writeFileSync(path.join(dist, 'robots.txt'), `# Lavindia Jewellery — public storefront only\nUser-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\nDisallow: /checkout\nDisallow: /cart\nDisallow: /account\nDisallow: /order/\nDisallow: /search\n\nUser-agent: HTTrack\nDisallow: /\nUser-agent: SiteSucker\nDisallow: /\nUser-agent: MJ12bot\nDisallow: /\nUser-agent: AhrefsBot\nCrawl-delay: 10\nUser-agent: SemrushBot\nCrawl-delay: 10\n\nSitemap: https://lavindia-jewellery.pages.dev/sitemap.xml\n`);
 console.log('public copied to dist (schema and seed remain repository-only)');

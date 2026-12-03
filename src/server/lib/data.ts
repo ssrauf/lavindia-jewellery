@@ -26,27 +26,26 @@ export const DEFAULT_SETTINGS = {
   favicon: '/favicon.svg',
   whatsapp_number: '918520873829',
   whatsapp_greeting: 'Hello Lavindia Jewellery! I would like to know more about your collection.',
-  upi_id: 'lavindiajewellery@upi',
+  upi_id: '',
   upi_qr: '',
-  upi_payee: 'Lavindia Jewellery',
+  upi_payee: '',
   contact_email: 'hello@lavindiajewellery.in',
   contact_phone: '+91 85208 73829',
   address: 'Hyderabad, Telangana, India',
   hours: 'Mon–Sat, 10:00 AM – 8:00 PM IST',
   social: {
-    instagram: 'https://instagram.com/', facebook: 'https://facebook.com/', youtube: 'https://youtube.com/',
-    pinterest: 'https://pinterest.com/', x: 'https://x.com/', whatsapp_channel: '', threads: '',
+    instagram: '', facebook: '', youtube: '', pinterest: '', x: '', whatsapp_channel: '', threads: '',
   },
   shipping: { flat_fee: 79, free_over: 999, blocked_pins: [] as string[], eta_text: 'Delivered in 3–7 working days across India' },
   about: {
     heading: 'Jewellery that feels personal',
-    body: 'Welcome to Lavindia Jewellery, home to a refined collection of high-quality jewellery crafted for every celebration and everyday moment. Founded in 2020 by Bhavana, our journey began with a simple belief: beautiful jewellery should feel personal, affordable, and timeless. Every piece is thoughtfully chosen for its finish, comfort, and elegance. Thank you for letting us be part of your story.',
-    founder_name: 'Bhavana', founder_title: 'Founder & CEO', founded_year: 2020, founder_image: '/img/brand/founder.webp',
+    body: 'Welcome to Lavindia Jewellery. Founded in 2020 by Bhavana, we curate jewellery for celebrations and everyday moments, with product details and care guidance shared for each design. We are here to make choosing a piece feel personal and straightforward.',
+    founder_name: 'Bhavana', founder_title: 'Founder', founded_year: 2020, founder_image: '',
     values: [
-      { title: 'Quality first', text: 'Every piece is hand-checked for finish, stones and clasp strength before it ships.' },
-      { title: 'Honest pricing', text: 'Premium designs at fair prices — no inflated MRPs, no hidden charges.' },
-      { title: 'Made to be worn', text: 'Skin-friendly, lightweight and comfortable for long celebrations.' },
-      { title: 'Care that continues', text: 'Friendly WhatsApp support before and after your purchase.' },
+      { title: 'Clear details', text: 'Material, finish, size and care information are shared on each product page.' },
+      { title: 'Straightforward pricing', text: 'Prices and applicable taxes are shown before you place an order.' },
+      { title: 'Made to be worn', text: 'Browse designs with comfort, occasion and care notes to help you choose.' },
+      { title: 'Care that continues', text: 'Message us on WhatsApp with questions before or after your purchase.' },
     ],
   },
   home_sections: [
@@ -54,21 +53,16 @@ export const DEFAULT_SETTINGS = {
     { key: 'categories', enabled: true, title: 'Shop by category' },
     { key: 'new_arrivals', enabled: true, title: 'New arrivals' },
     { key: 'offers', enabled: true, title: 'Offers for you' },
-    { key: 'bestsellers', enabled: true, title: 'Bestsellers' },
+    { key: 'bestsellers', enabled: true, title: 'Featured designs' },
     { key: 'shop_by_occasion', enabled: true, title: 'Shop by occasion' },
-    { key: 'testimonials', enabled: true, title: 'Loved across India' },
-    { key: 'instagram', enabled: true, title: 'Styled by you' },
+    { key: 'testimonials', enabled: false, title: 'Customer stories' },
+    { key: 'instagram', enabled: true, title: 'Explore the collection' },
     { key: 'trust', enabled: true, title: '' },
   ],
-  testimonials: [
-    { name: 'Ananya R.', city: 'Bengaluru', text: 'The jhumkas look even prettier in person. Packed beautifully and arrived in 4 days!', rating: 5 },
-    { name: 'Priya S.', city: 'Pune', text: 'Ordering on WhatsApp was so easy. Bhavana personally helped me pick a bridal set.', rating: 5 },
-    { name: 'Meera K.', city: 'Chennai', text: 'Lightweight, elegant and no skin irritation. My go-to store for gifting now.', rating: 5 },
-    { name: 'Sana A.', city: 'Hyderabad', text: 'Great finish and quick replies. The ring size guide was spot on.', rating: 4 },
-  ],
+  testimonials: [] as { name: string; city: string; text: string; rating: number }[],
   seo: {
     default_title: 'Lavindia Jewellery — Earrings, Rings, Necklaces & Bridal Jewellery Online in India',
-    default_description: 'Shop elegant, high-quality jewellery online — earrings, rings, necklaces, bangles, mangalsutra and bridal sets. Order easily on WhatsApp with UPI. Since 2020.',
+    default_description: 'Explore earrings, rings, necklaces, bangles, mangalsutra and bridal sets from Lavindia Jewellery. Order on WhatsApp and receive payment instructions from the owner. Since 2020.',
     og_image: '/img/brand/hero-1-desktop.webp',
   },
   analytics_id: '',
@@ -149,37 +143,121 @@ export async function getActiveBanners(db: D1Database) {
 
 export interface CatalogQuery {
   category?: string; q?: string; sort?: string; min?: number; max?: number; material?: string;
-  occasion?: string; colour?: string; in_stock?: boolean; page?: number; limit?: number; featured?: boolean; badge?: string;
+  purity?: string; occasion?: string; colour?: string; in_stock?: boolean; page?: number; limit?: number; featured?: boolean; badge?: string;
+}
+
+export const CATALOG_PRICE_MAX = 10_000_000;
+const CATALOG_TEXT_MAX = 80;
+
+function textValue(value: unknown, max = CATALOG_TEXT_MAX): string | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') return undefined;
+  const valueText = String(value).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+  return valueText || undefined;
+}
+
+function intValue(value: unknown, max = CATALOG_PRICE_MAX): number | undefined {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) && Number.isInteger(n) && n >= 0 && n <= max ? n : undefined;
+}
+
+/** Keep public catalogue filters finite, bounded, and stable across snapshot/SQL reads. */
+export function sanitizeCatalogQuery(cq: CatalogQuery): CatalogQuery {
+  const out: CatalogQuery = {};
+  const category = textValue(cq.category);
+  const q = textValue(cq.q, 60)?.replace(/[%_]/g, '').replace(/\s+/g, ' ');
+  const sort = textValue(cq.sort, 20);
+  const material = textValue(cq.material, 60);
+  const purity = textValue(cq.purity, 40);
+  const occasion = textValue(cq.occasion, 40);
+  const colour = textValue(cq.colour, 40);
+  const badge = textValue(cq.badge, 20);
+  const min = intValue(cq.min);
+  const max = intValue(cq.max);
+  const page = intValue(cq.page, 500);
+  const limit = intValue(cq.limit, 24);
+  if (category) out.category = category;
+  if (q) out.q = q;
+  if (sort) out.sort = sort;
+  if (min != null) out.min = min;
+  if (max != null) out.max = max;
+  if (material) out.material = material;
+  if (purity) out.purity = purity;
+  if (occasion) out.occasion = occasion;
+  if (colour) out.colour = colour;
+  if (cq.in_stock) out.in_stock = true;
+  if (page != null && page > 0) out.page = page;
+  if (limit != null && limit > 0) out.limit = limit;
+  if (cq.featured) out.featured = true;
+  if (badge) out.badge = badge;
+  return out;
+}
+
+function searchTokens(value: string): string[] {
+  return value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu)?.slice(0, 4) ?? [];
+}
+
+function withinBoundedEditDistance(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1 || Math.min(a.length, b.length) < 4) return false;
+  // A common omission can be three edits away under Levenshtein while still
+  // retaining a distinctive five-character stem (for example neckles → necklace).
+  if (Math.min(a.length, b.length) >= 6 && a.slice(0, 5) === b.slice(0, 5)) return true;
+  const maxEdits = Math.min(a.length, b.length) >= 7 ? 2 : 1;
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[b.length] <= maxEdits;
+}
+
+/** Exact field search plus deliberately bounded typo tolerance for product-name tokens. */
+export function catalogSearchMatches(query: string, fields: { name: string; tags: string[]; category?: string; material: string; purity: string; colour: string; code: string }): boolean {
+  const needle = query.toLocaleLowerCase();
+  const text = [fields.name, fields.tags.join(' '), fields.category, fields.material, fields.purity, fields.colour].map((v) => String(v ?? '').toLocaleLowerCase());
+  const digits = query.replace(/\D/g, '');
+  if (text.some((v) => v.includes(needle)) || (digits.length >= 3 && fields.code.includes(digits))) return true;
+  const queryTokens = searchTokens(query);
+  if (!queryTokens.length || queryTokens.length > 4) return false;
+  const nameTokens = searchTokens(fields.name);
+  return queryTokens.every((token) => nameTokens.some((candidate) => withinBoundedEditDistance(token, candidate)));
 }
 
 export async function queryCatalog(db: D1Database, cq: CatalogQuery) {
+  const query = sanitizeCatalogQuery(cq);
   const where: string[] = [PUBLISHED_WHERE];
   const args: unknown[] = [];
-  if (cq.category) {
+  if (query.category) {
     where.push(`c.id IN (WITH RECURSIVE descendants(id) AS (SELECT id FROM categories WHERE slug = ? UNION ALL SELECT child.id FROM categories child JOIN descendants d ON child.parent_id = d.id) SELECT id FROM descendants)`);
-    args.push(cq.category);
+    args.push(query.category);
   }
-  if (cq.q) {
-    const like = `%${cq.q.replace(/[%_]/g, '')}%`;
-    const digits = cq.q.replace(/\D/g, '');
-    where.push(`(p.name LIKE ? OR p.tags LIKE ? OR c.name LIKE ? OR p.material LIKE ? OR p.colour LIKE ?${digits.length >= 3 ? ' OR p.code LIKE ?' : ''})`);
-    args.push(like, like, like, like, like);
+  if (query.q) {
+    // SQL fallback intentionally stays exact; typo tolerance is snapshot-only so
+    // an oversized catalogue never claims a fuzzy result it did not evaluate.
+    const like = `%${query.q}%`;
+    const digits = query.q.replace(/\D/g, '');
+    where.push(`(p.name LIKE ? OR p.tags LIKE ? OR c.name LIKE ? OR p.material LIKE ? OR p.purity LIKE ? OR p.colour LIKE ?${digits.length >= 3 ? ' OR p.code LIKE ?' : ''})`);
+    args.push(like, like, like, like, like, like);
     if (digits.length >= 3) args.push(`%${digits}%`);
   }
-  if (cq.min != null && !Number.isNaN(cq.min)) { where.push('p.price >= ?'); args.push(cq.min); }
-  if (cq.max != null && !Number.isNaN(cq.max)) { where.push('p.price <= ?'); args.push(cq.max); }
-  if (cq.material) { where.push('p.material = ?'); args.push(cq.material); }
-  if (cq.occasion) { where.push('p.occasion = ?'); args.push(cq.occasion); }
-  if (cq.colour) { where.push('p.colour = ?'); args.push(cq.colour); }
-  if (cq.in_stock) where.push('p.stock > 0');
-  if (cq.featured) where.push('p.is_featured = 1');
-  if (cq.badge) { where.push('p.badges LIKE ?'); args.push(`%"${cq.badge.replace(/[^A-Za-z]/g, '')}"%`); }
+  if (query.min != null) { where.push('p.price >= ?'); args.push(query.min); }
+  if (query.max != null) { where.push('p.price <= ?'); args.push(query.max); }
+  if (query.material) { where.push('p.material = ?'); args.push(query.material); }
+  if (query.purity) { where.push('p.purity = ?'); args.push(query.purity); }
+  if (query.occasion) { where.push('p.occasion = ?'); args.push(query.occasion); }
+  if (query.colour) { where.push('p.colour = ?'); args.push(query.colour); }
+  if (query.in_stock) where.push('p.stock > 0');
+  if (query.featured) where.push('p.is_featured = 1');
+  if (query.badge) { where.push('p.badges LIKE ?'); args.push(`%"${query.badge.replace(/[^A-Za-z]/g, '')}"%`); }
   const order = ({
     price_asc: 'p.price ASC, p.id ASC', price_desc: 'p.price DESC, p.id DESC', popular: 'p.sales_count DESC, p.id DESC',
     discount: '(CAST(p.mrp - p.price AS REAL) / MAX(p.mrp, 1)) DESC, p.id DESC', new: 'p.created_at DESC, p.id DESC',
-  } as Record<string, string>)[cq.sort ?? 'new'] ?? 'p.created_at DESC, p.id DESC';
-  const limit = Math.min(Math.max(cq.limit ?? 24, 1), 24);
-  const page = Math.max(cq.page ?? 1, 1);
+  } as Record<string, string>)[query.sort ?? 'new'] ?? 'p.created_at DESC, p.id DESC';
+  const limit = Math.min(Math.max(query.limit ?? 24, 1), 24);
+  const page = Math.min(Math.max(query.page ?? 1, 1), 500);
   const w = where.join(' AND ');
   const [count, rows] = await db.batch([
     db.prepare(`SELECT COUNT(*) AS n FROM products p JOIN categories c ON c.id = p.category_id WHERE ${w}`).bind(...args),

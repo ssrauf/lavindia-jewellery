@@ -224,17 +224,41 @@ app.get('/', async (c) => {
   }, V.home(x.s, x.cats, x.banners, { fresh: fresh.items, best: best.items, featured: featured.items.length ? featured.items : best.items }));
 });
 
+const SHOP_SORTS = new Set(['new', 'popular', 'price_asc', 'price_desc', 'discount']);
+function shopText(value: unknown, max: number): string {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+function shopPrice(value: unknown): string {
+  const text = shopText(value, 8);
+  return /^\d{1,8}$/.test(text) && Number(text) <= 10_000_000 ? text : '';
+}
 function parseShopQuery(c: C) {
   const q = c.req.query();
   const keep: Record<string, string> = {};
-  for (const k of ['sort', 'max', 'colour', 'occasion', 'in_stock', 'q', 'page', 'badge']) if (q[k]) keep[k] = String(q[k]).slice(0, 60);
+  const sort = shopText(q.sort, 20);
+  if (SHOP_SORTS.has(sort)) keep.sort = sort;
+  for (const k of ['material', 'purity', 'colour', 'occasion', 'badge']) {
+    const value = shopText(q[k], k === 'badge' ? 20 : 60);
+    if (value) keep[k] = value;
+  }
+  for (const k of ['min', 'max']) {
+    const value = shopPrice(q[k]);
+    if (value) keep[k] = value;
+  }
+  const search = shopText(q.q, 60).replace(/[%_]/g, '').replace(/\s+/g, ' ');
+  if (search) keep.q = search;
+  const page = shopText(q.page, 3);
+  if (/^\d{1,3}$/.test(page)) keep.page = String(Math.min(500, Math.max(1, Number(page))));
+  if (q.in_stock === '1') keep.in_stock = '1';
   return keep;
 }
 async function listing(c: C, x: Ctx, opts: { cat?: Category; q?: string; title: string; intro: string; path: string; crumbs: [string, string][]; noindex?: boolean }) {
   const q = parseShopQuery(c);
   const page = Math.min(500, Math.max(1, Number(q.page) || 1));
+  const search = opts.q ?? q.q;
   const result = await readCatalog(c.env.DB, {
-    category: opts.cat?.slug, q: opts.q, sort: q.sort, max: q.max ? Number(q.max) : undefined, colour: q.colour, occasion: q.occasion,
+    category: opts.cat?.slug, q: search, sort: q.sort, min: q.min ? Number(q.min) : undefined, max: q.max ? Number(q.max) : undefined,
+    material: q.material, purity: q.purity, colour: q.colour, occasion: q.occasion,
     in_stock: q.in_stock === '1', page, limit: 24, badge: q.badge,
   });
   const children = opts.cat ? x.cats.filter((ct) => ct.parent_id === opts.cat!.id) : x.cats.filter((ct) => !ct.parent_id);
@@ -244,7 +268,7 @@ async function listing(c: C, x: Ctx, opts: { cat?: Category; q?: string; title: 
   ];
   const filtered = Object.keys(q).some((k) => k !== 'page');
   const path = opts.path + (page > 1 ? `?page=${page}` : '');
-  const body = V.shop({ title: opts.title, intro: opts.intro, cat: opts.cat, children: opts.q ? [] : children, result, query: q, basePath: opts.path, crumbs: opts.crumbs });
+  const body = V.shop({ title: opts.title, intro: opts.intro, cat: opts.cat, children: search ? [] : children, result, query: q, basePath: opts.path, crumbs: opts.crumbs });
   return html(x, { title: opts.cat?.seo_title || `${opts.title} | ${x.s.brand_name}`, description: opts.cat?.seo_desc || opts.intro, path, jsonld: ld, noindex: opts.noindex || filtered, bodyClass: 'pg-shop', image: result.items[0]?.images[0]?.url }, body);
 }
 

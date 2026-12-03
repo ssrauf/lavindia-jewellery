@@ -43,10 +43,14 @@ const SOCIAL_PATHS: Record<string, [string, string]> = {
 };
 export const WA_PATH = SOCIAL_PATHS.whatsapp_channel[1];
 
+export function hasSocialLinks(s: Settings) {
+  return Object.entries(s.social).some(([key, url]) => Boolean(SOCIAL_PATHS[key]) && /^https:\/\//.test(url));
+}
+
 export function socialLinks(s: Settings, cls = 'social') {
   const items = Object.entries(s.social).filter(([, url]) => url && /^https:\/\//.test(url));
-  const wa = `<a href="https://wa.me/${e(s.whatsapp_number)}" target="_blank" rel="noopener" aria-label="WhatsApp"><svg viewBox="0 0 24 24" aria-hidden="true">${WA_PATH}</svg></a>`;
-  return `<div class="${cls}">${items.map(([k, url]) => SOCIAL_PATHS[k] ? `<a href="${e(url)}" target="_blank" rel="noopener me" aria-label="${SOCIAL_PATHS[k][0]}"><svg viewBox="0 0 24 24" aria-hidden="true">${SOCIAL_PATHS[k][1]}</svg></a>` : '').join('')}${wa}</div>`;
+  if (!items.some(([k]) => SOCIAL_PATHS[k])) return '';
+  return `<div class="${cls}">${items.map(([k, url]) => SOCIAL_PATHS[k] ? `<a href="${e(url)}" target="_blank" rel="noopener me" aria-label="${SOCIAL_PATHS[k][0]}"><svg viewBox="0 0 24 24" aria-hidden="true">${SOCIAL_PATHS[k][1]}</svg></a>` : '').join('')}</div>`;
 }
 
 export interface PageMeta {
@@ -121,11 +125,10 @@ ${announcement ? `<div class="announce" style="${announcement.bg ? `--a-bg:${e(a
 <main id="main">${body}</main>
 <footer class="ftr">
   <div class="ftr-in">
-    <div class="ftr-brand">
+      <div class="ftr-brand">
       <a href="/" class="logo logo-light"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span><span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span></a>
       <p>${e(s.tagline)}. Founded in ${e(s.about.founded_year)} by ${e(s.about.founder_name)}.</p>
-      <p class="ftr-follow">Follow us for new drops & styling ideas</p>
-      ${socialLinks(s, 'social social-light')}
+      ${hasSocialLinks(s) ? `<p class="ftr-follow">Find ${e(s.brand_name)} on social</p>${socialLinks(s, 'social social-light')}` : ''}
     </div>
     <div><h2 class="ftr-h">Shop</h2><ul>${top.slice(0, 8).map((c) => `<li><a href="/c/${e(c.slug)}">${e(c.name)}</a></li>`).join('')}</ul></div>
     <div><h2 class="ftr-h">Help</h2><ul><li><a href="/faq">FAQs</a></li><li><a href="/page/shipping-returns">Shipping & returns</a></li><li><a href="/page/care-guide">Jewellery care</a></li><li><a href="/page/size-guide">Size guide</a></li><li><a href="/contact">Contact us</a></li><li><a href="/track">Track order</a></li></ul></div>
@@ -154,7 +157,7 @@ ${ribbon ? `<div class="ribbon-data" hidden data-ribbon="${e(ribbon.text)}"></di
   <div class="drawer-body">
     <p class="eyebrow">Shop by category</p>
     <ul class="menu-cats">${top.map((c) => `<li><a href="/c/${e(c.slug)}"><img src="${e(c.image)}" alt="" width="44" height="44" loading="lazy"><span>${e(c.name)}</span>${icon('chevron')}</a></li>`).join('')}</ul>
-    <ul class="menu-links"><li><a href="/shop?sort=new">New arrivals</a></li><li><a href="/shop?sort=popular">Bestsellers</a></li><li><a href="/shop?sort=discount">Offers</a></li><li><a href="/about">Our story</a></li><li><a href="/account">My account & orders</a></li><li><a href="/contact">Contact</a></li><li><a href="/faq">FAQs</a></li></ul>
+    <ul class="menu-links"><li><a href="/shop?sort=new">New arrivals</a></li><li><a href="/shop?sort=popular">Popular designs</a></li><li><a href="/shop?sort=discount">Offers</a></li><li><a href="/about">Our story</a></li><li><a href="/account">My account & orders</a></li><li><a href="/contact">Contact</a></li><li><a href="/faq">FAQs</a></li></ul>
     ${socialLinks(s)}
   </div>
 </aside>
