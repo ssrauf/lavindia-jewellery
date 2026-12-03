@@ -1,3 +1,4 @@
+import { trustedOrigin } from '../lib/util';
 /**
  * Public API (/api/*) — catalog, search, cart pricing, WhatsApp orders, PIN lookup, customer Google login.
  * © Lavindia Jewellery. All rights reserved. Developed by Syed.
@@ -241,7 +242,7 @@ publicApi.post('/orders', async (c) => {
     if (error instanceof CheckoutConflict) return c.json({ error: error.message, total: priced.total, subtotal: priced.subtotal, discount: priced.discount, shipping: priced.shipping, items: priced.items }, 409);
     throw error;
   }
-  const origin = new URL(c.req.url).origin;
+  const origin = trustedOrigin(c.env.PUBLIC_SITE_URL);
   const wa = whatsappUrl(priced.settings.whatsapp_number, {
     brand: priced.settings.brand_name, order_no, lines: priced.items, subtotal: priced.subtotal, discount: priced.discount,
     shipping: priced.shipping, total: priced.total, coupon: couponApplied, customer: d.customer, address: d.address, origin,

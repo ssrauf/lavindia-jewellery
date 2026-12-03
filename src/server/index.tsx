@@ -1,3 +1,4 @@
+import { trustedOrigin } from './lib/util';
 /**
  * Lavindia Jewellery — Cloudflare Pages advanced-mode worker (dist/_worker.js).
  * SSR storefront + public/admin JSON APIs + D1 media + SEO files.
@@ -18,25 +19,13 @@ import * as V from './views/pages';
 
 declare const __BUILD__: string;
 const BUILD = typeof __BUILD__ !== 'undefined' ? __BUILD__ : 'dev';
-const DEFAULT_SITE_ORIGIN = 'https://lavindia-jewellery.pages.dev';
 const SITEMAP_PAGE_SIZE = 45_000;
 
 type C = Context<{ Bindings: Env }>;
 const app = new Hono<{ Bindings: Env }>();
 
-function trustedOrigin(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim()) return DEFAULT_SITE_ORIGIN;
-  try {
-    const url = new URL(value.trim());
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) return DEFAULT_SITE_ORIGIN;
-    return url.origin;
-  } catch {
-    return DEFAULT_SITE_ORIGIN;
-  }
-}
-
 function siteOrigin(c: C): string {
-  return trustedOrigin((c.env as unknown as { PUBLIC_SITE_URL?: string }).PUBLIC_SITE_URL);
+  return trustedOrigin(c.env.PUBLIC_SITE_URL);
 }
 
 function isLocalOrigin(origin: string): boolean {

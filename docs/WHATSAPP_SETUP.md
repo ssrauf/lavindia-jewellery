@@ -4,7 +4,7 @@
 
 1. The customer reviews the bag, enters delivery details, and taps **Prepare WhatsApp order**.
 2. The server re-prices the current cart and creates a **Pending** order request. This is not a payment or delivery confirmation.
-3. The success page shows the itemised lines and total, then opens a `wa.me` handoff when the customer has asked to proceed. The customer should review the prefilled message and press **Send**.
+3. The success page shows the itemised lines and total, then offers **Open WhatsApp**. Preparing the receipt does not open another app or clear the bag. The customer should review the prefilled message and press **Send**.
 4. If WhatsApp does not open, the page provides **Open WhatsApp** and **Copy order message**. Copy includes the complete customer, Indian delivery address, item quantities, and total so it can be pasted manually.
 5. The store replies with availability and payment instructions. The customer pays by UPI only after that reply and shares the payment screenshot. The owner then verifies payment and updates the order status.
 
@@ -44,3 +44,13 @@ Configured HTTPS social links remain optional and appear on the success page onl
 2. Confirm the payment has arrived in the UPI app before changing the order to **Paid**.
 3. Move the order through **Packed**, **Shipped**, and **Delivered** only as each step occurs.
 4. If the customer reports that WhatsApp did not open, ask them to paste the copied message or provide the order number and phone used at checkout.
+
+## Set up the phone once (no paid API)
+
+In **WhatsApp Business → Tools → Greeting message**, enable the greeting, choose recipients and save: “Thank you for contacting Lavindia Jewellery. We’ll confirm availability and the total before sending payment instructions. Please don’t pay yet.” Under **Tools → Away message**, set business hours or a custom schedule and recipients. Example: “We’ve received your request. We’ll reply during shop hours with availability. Your order is not yet confirmed.” These are automatic text acknowledgements, not automatic stock checks or QR dispatches.
+
+On the **phone**, open **Tools → Quick replies → +**. Create the shortcut `upi`, attach the owner-verified QR image and save text such as: “We have confirmed [order ID] for ₹[total]. Please check the payee name before paying and reply here with the payment reference.” In the customer chat type `/`, choose `upi`, replace both placeholders, check the amount and attach the correct QR if it is missing, then press Send. Media quick replies are not supported on WhatsApp Web/Desktop; attach the verified image manually there. Neither the website nor the quick reply can confirm that money arrived.
+
+Before inviting customers, test the QR/payee with the bank or UPI app **without authorising a payment**. Keep the merchant phone and the website’s **Settings → WhatsApp & payments** in sync. No WhatsApp account setting was changed as part of this release.
+
+Official references: [Business app messaging features](https://whatsappbusiness.com/products/business-app-features/) · [How to use quick replies and media](https://faq.whatsapp.com/1791149784551042).

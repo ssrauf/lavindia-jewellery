@@ -111,7 +111,7 @@ ${announcement ? `<div class="announce" style="${announcement.bg ? `--a-bg:${e(a
 <header class="hdr" id="hdr">
   <div class="hdr-in">
     <button class="icon-btn only-m" data-open="menu" aria-label="Open menu">${icon('menu')}</button>
-    <a href="/" class="logo" aria-label="${e(s.brand_name)} home">${s.logo ? `<img src="${e(s.logo)}" alt="${e(s.brand_name)}" height="40">` : `<span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span><span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span>`}</a>
+    <a href="/" class="logo" aria-label="${e(s.brand_name)}">${s.logo ? `<img src="${e(s.logo)}" alt="${e(s.brand_name)}" height="40">` : `<span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span>&#32;<span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span>`}</a>
     <nav class="nav only-d" aria-label="Main">
       <div class="nav-item has-mega"><a href="/shop">Shop</a>
         <div class="mega"><div class="mega-in">
@@ -133,7 +133,7 @@ ${announcement ? `<div class="announce" style="${announcement.bg ? `--a-bg:${e(a
 <footer class="ftr">
   <div class="ftr-in">
       <div class="ftr-brand">
-      <a href="/" class="logo logo-light"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span><span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span></a>
+      <a href="/" class="logo logo-light"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span>&#32;<span class="logo-sub">${e(s.brand_name.split(' ').slice(1).join(' ') || 'Jewels')}</span></a>
       <p>${e(s.tagline)}. Founded in ${e(s.about.founded_year)} by ${e(s.about.founder_name)}.</p>
       ${hasSocialLinks(s) ? `<p class="ftr-follow">Find ${e(s.brand_name)} on social</p>${socialLinks(s, 'social social-light')}` : ''}
     </div>
@@ -160,7 +160,7 @@ ${ribbon ? `<div class="ribbon-data" hidden data-ribbon="${e(ribbon.text)}"></di
 
 <div class="scrim" data-scrim hidden></div>
 <aside class="drawer drawer-left" id="menu" aria-label="Menu" aria-hidden="true">
-  <div class="drawer-hd"><span class="logo"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span></span><button class="icon-btn" data-close aria-label="Close menu">${icon('close')}</button></div>
+  <div class="drawer-hd"><span class="logo"><span class="logo-mark">${e(s.brand_name.split(' ')[0])}</span>&#32;</span><button class="icon-btn" data-close aria-label="Close menu">${icon('close')}</button></div>
   <div class="drawer-body">
     <p class="eyebrow">Shop by category</p>
     <ul class="menu-cats">${top.map((c) => `<li><a href="/c/${e(c.slug)}"><img src="${e(c.image)}" alt="" width="44" height="44" loading="lazy"><span>${e(c.name)}</span>${icon('chevron')}</a></li>`).join('')}</ul>

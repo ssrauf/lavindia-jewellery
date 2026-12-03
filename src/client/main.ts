@@ -470,10 +470,13 @@ document.addEventListener('click', async (ev) => {
 });
 
 // ---------- checkout ----------
-type PendingOrder = { order_no: string; total: number; lines: Priced['items']; cart_key: string; created_at: string };
+type CheckoutDraftValue = string | boolean;
+type CheckoutDraft = Record<string, CheckoutDraftValue>;
+type PendingOrder = { order_no: string; total: number; lines: Priced['items']; cart_key: string; created_at: string; message: string; whatsapp_url: string };
 const draftKey = 'bj_checkout_draft';
+let volatilePending: PendingOrder | null = null;
 function getPending(): PendingOrder | null {
-  const old = sessionStore.get<Partial<PendingOrder> & { message?: unknown; url?: unknown } | null>(pendingKey, null);
+  const old = sessionStore.get<Partial<PendingOrder> & { message?: unknown; whatsapp_url?: unknown; url?: unknown } | null>(pendingKey, null);
   if (!old || typeof old.order_no !== 'string') { sessionStore.remove(pendingKey); return null; }
   const safe: PendingOrder = {
     order_no: old.order_no,
@@ -481,8 +484,10 @@ function getPending(): PendingOrder | null {
     lines: Array.isArray(old.lines) ? old.lines as Priced['items'] : [],
     cart_key: typeof old.cart_key === 'string' ? old.cart_key : '',
     created_at: typeof old.created_at === 'string' ? old.created_at : new Date().toISOString(),
+    message: typeof old.message === 'string' ? old.message : '',
+    whatsapp_url: typeof old.whatsapp_url === 'string' ? old.whatsapp_url : (typeof old.url === 'string' ? old.url : ''),
   };
-  // Rewrite legacy objects immediately; message/url are intentionally dropped.
+  // Rewrite legacy objects immediately while retaining the complete receipt only in sessionStorage.
   sessionStore.set(pendingKey, safe);
   return safe;
 }
@@ -492,11 +497,8 @@ function saveSafeOrder(o: PendingOrder) {
   orders.unshift({ order_no: o.order_no, total: o.total, at: o.created_at, lines: safeLines(o.lines), cart_key: o.cart_key, pending: true });
   store.set(orderSummaryKey, orders.slice(0, 30));
 }
-function summaryParam(o: { order_no: string; total: number; lines: Priced['items'] | SafeOrder['lines'] }) {
-  return encodeURIComponent(JSON.stringify({ order_no: o.order_no, total: o.total, lines: safeLines(o.lines as Priced['items']) }));
-}
 function clearCartIfUnchanged(key: string) {
-  if (cartKey() === key) { setCart([]); store.set('bj_coupon', ''); }
+  if (key && cartKey() === key) { setCart([]); store.set('bj_coupon', ''); sessionStore.remove(draftKey); }
 }
 async function copyText(text: string) {
   try {
@@ -504,11 +506,62 @@ async function copyText(text: string) {
     const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.append(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok;
   } catch { return false; }
 }
+function checkoutDraft(form: HTMLFormElement): CheckoutDraft {
+  const draft: CheckoutDraft = {};
+  for (const el of $$<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[name]', form)) {
+    if (!el.name) continue;
+    if (el instanceof HTMLInputElement && el.type === 'radio') { if (el.checked) draft[el.name] = el.value; }
+    else if (el instanceof HTMLInputElement && el.type === 'checkbox') draft[el.name] = el.checked;
+    else draft[el.name] = el.value;
+  }
+  return draft;
+}
+function restoreCheckoutDraft(form: HTMLFormElement) {
+  const draft = sessionStore.get<CheckoutDraft | null>(draftKey, null);
+  if (!draft) return;
+  for (const el of $$<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[name]', form)) {
+    const value = draft[el.name]; if (value === undefined) continue;
+    if (el instanceof HTMLInputElement && el.type === 'radio') el.checked = String(value) === el.value;
+    else if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = value === true;
+    else el.value = String(value);
+  }
+}
+function saveCheckoutDraft(form: HTMLFormElement) { sessionStore.set(draftKey, checkoutDraft(form)); }
+function receiptMessage(o: PendingOrder) { return o.message || `Hi! My order ID is ${o.order_no}.`; }
+function receiptUrl(o: PendingOrder) {
+  return /^https:\/\/wa\.me\/\d+(?:\?[^\s]*)?$/.test(o.whatsapp_url) ? o.whatsapp_url : `https://wa.me/${BJ.wa}?text=${encodeURIComponent(receiptMessage(o))}`;
+}
+function receiptSummary(o: PendingOrder) {
+  return `<h2 class="h3">Your order</h2>${o.lines.map((l) => `<div class="sum-row"><span>${esc(l.name)} × ${l.qty}${l.variant ? ` <small>(${esc(l.variant)})</small>` : ''}</span><span>${inr(Number(l.line_total) || 0)}</span></div>`).join('')}<div class="sum-row total"><span>Total</span><strong>${inr(o.total)}</strong></div>`;
+}
+function receiptMarkup(o: PendingOrder) {
+  const msg = receiptMessage(o);
+  return `<div class="success-mark">${I.check}</div><p class="eyebrow">Order ${esc(o.order_no)}</p><h1 class="h1">Your order request is ready</h1><p class="lead">Nothing is confirmed yet. Review the order message, then choose Open WhatsApp when you are ready to send it.</p><ol class="next-steps"><li><strong>Review the order message</strong> below.</li><li><strong>Choose Open WhatsApp</strong> when you are ready to send it.</li><li><strong>Wait for our payment instructions</strong> before paying by UPI.</li><li><strong>Share the payment screenshot</strong> when we ask for it.</li></ol><div class="success-actions"><a class="btn btn-lg btn-wa" data-wa-again href="${esc(receiptUrl(o))}" target="_blank" rel="noopener">Open WhatsApp</a><button class="btn btn-ghost" type="button" data-copy-msg>${ICON('<path d="M8 8h10v12H8zM6 16H4V4h10v2"/>')} Copy order message</button></div><section class="co-summary" data-order-summary>${receiptSummary(o)}</section><details class="receipt-message" data-copy-fallback><summary>View order message</summary><textarea readonly aria-label="Order message">${esc(msg)}</textarea></details>`;
+}
+function bindReceipt(root: ParentNode, o: PendingOrder) {
+  const wa = root.querySelector<HTMLAnchorElement>('[data-wa-again]');
+  const copy = root.querySelector<HTMLButtonElement>('[data-copy-msg]');
+  let fallback = root.querySelector<HTMLDetailsElement>('[data-copy-fallback]');
+  if (!fallback && o.message) {
+    fallback = document.createElement('details'); fallback.className = 'receipt-message'; fallback.dataset.copyFallback = '';
+    fallback.innerHTML = '<summary>View order message</summary><textarea readonly aria-label="Order message"></textarea>';
+    const textarea = fallback.querySelector('textarea'); if (textarea) textarea.value = o.message;
+    const summary = root.querySelector('[data-order-summary]'); summary?.after(fallback);
+  }
+  if (wa) { wa.href = receiptUrl(o); wa.addEventListener('click', () => clearCartIfUnchanged(o.cart_key)); }
+  copy?.addEventListener('click', async () => {
+    if (await copyText(receiptMessage(o))) { clearCartIfUnchanged(o.cart_key); toast('Order message copied — paste it in WhatsApp'); }
+    else { const fallback = root.querySelector<HTMLDetailsElement>('[data-copy-fallback]'); if (fallback) fallback.open = true; toast('Copy was blocked — use the order message shown below'); }
+  });
+}
+function renderClientReceipt(o: PendingOrder) {
+  const root = co?.closest<HTMLElement>('.wrap'); if (!root) return;
+  root.className = 'wrap narrow success'; root.setAttribute('data-success', o.order_no); root.innerHTML = receiptMarkup(o); bindReceipt(root, o);
+}
 const co = $<HTMLFormElement>('[data-checkout]');
 if (co) {
-  // Older builds saved the entire checkout form in sessionStorage. Remove that
-  // legacy blob and never persist contact/address fields in the browser.
-  sessionStore.remove(draftKey);
+  // Contact and delivery fields are a short-lived per-tab convenience only.
+  restoreCheckoutDraft(co);
   renderCheckoutSummary();
   const profileUse = $<HTMLInputElement>('[data-profile-use]', co);
   const profileSave = $<HTMLInputElement>('[data-profile-save]', co);
@@ -549,7 +602,10 @@ if (co) {
     } catch { if (hint) hint.textContent = ''; }
   });
   for (const n of ['phone', 'alt_phone']) { const el = co.elements.namedItem(n) as HTMLInputElement; el.addEventListener('input', () => { el.value = el.value.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').slice(0, 10); }); }
-  const gift = $<HTMLInputElement>('[data-gift-toggle]'); gift?.addEventListener('change', () => { $('[data-gift-msg]')!.hidden = !gift.checked; });
+  const gift = $<HTMLInputElement>('[data-gift-toggle]'); const giftMessage = $('[data-gift-msg]');
+  if (giftMessage && gift) giftMessage.hidden = !gift.checked;
+  gift?.addEventListener('change', () => { if (giftMessage) giftMessage.hidden = !gift.checked; saveCheckoutDraft(co); });
+  co.addEventListener('input', () => saveCheckoutDraft(co)); co.addEventListener('change', () => saveCheckoutDraft(co));
   co.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     for (const el of $$<HTMLInputElement>('input, select, textarea', co)) el.closest('.field')?.classList.toggle('err', !el.checkValidity());
@@ -558,7 +614,7 @@ if (co) {
     const snapshot = getCart(); const snapshotKey = cartKey(snapshot);
     if (!snapshot.length) { toast('Your bag is empty. Please add an item first.'); return; }
     const existing = getPending();
-    if (existing && existing.cart_key === snapshotKey) { location.href = `/order/${existing.order_no}?go=1&summary=${summaryParam(existing)}`; return; }
+    if (existing && existing.cart_key === snapshotKey) { location.href = `/order/${existing.order_no}`; return; }
     const fd = new FormData(co); const g = (k: string) => String(fd.get(k) ?? '').trim();
     const body = {
       items: snapshot.map((i) => ({ code: i.code, qty: i.qty, variant: i.variant })), coupon: couponString(store.get('bj_coupon', '')), expected_total: lastPriced && cartKey() === snapshotKey ? lastPriced.total : undefined,
@@ -575,14 +631,11 @@ if (co) {
         if (profile) await updateCustomerProfile({ address: { line1: body.address.line1, line2: body.address.line2, landmark: body.address.landmark, pin: body.address.pin, city: body.address.city, state: body.address.state, type: body.address.type as 'Home' | 'Work' } });
       }
       const pricedLines = lastPriced && cartKey() === snapshotKey ? lastPriced.items : snapshot.map((i) => ({ ...i, line_total: i.price * i.qty }));
-      // Never persist j.message or j.whatsapp_url: both contain checkout PII.
-      // Open the server-built handoff immediately when a popup is permitted;
-      // the safe summary remains available on the success page as a fallback.
-      const pending: PendingOrder = { order_no: j.order_no, total: Number(j.total) || lastPriced?.total || 0, lines: pricedLines, cart_key: snapshotKey, created_at: new Date().toISOString() };
-      sessionStore.set(pendingKey, pending); saveSafeOrder(pending); sessionStore.remove(draftKey);
-      const waHandoff = typeof j.whatsapp_url === 'string' && /^https:\/\/wa\.me\//.test(j.whatsapp_url) ? window.open('', '_blank', 'noopener,noreferrer') : null;
-      if (waHandoff) waHandoff.location.href = j.whatsapp_url;
-      location.href = `/order/${j.order_no}?go=1&summary=${summaryParam(pending)}`;
+      // The complete receipt remains in this tab's session only; safe order history has no customer fields.
+      const pending: PendingOrder = { order_no: j.order_no, total: Number(j.total) || lastPriced?.total || 0, lines: pricedLines, cart_key: snapshotKey, created_at: new Date().toISOString(), message: typeof j.message === 'string' ? j.message : '', whatsapp_url: typeof j.whatsapp_url === 'string' ? j.whatsapp_url : '' };
+      const stored = sessionStore.set(pendingKey, pending); saveSafeOrder(pending); sessionStore.remove(draftKey);
+      if (!stored) { volatilePending = pending; renderClientReceipt(pending); return; }
+      location.href = `/order/${encodeURIComponent(j.order_no)}`;
     } catch { toast('Network problem — please try again.'); btn.disabled = false; btn.innerHTML = old; }
   });
 }
@@ -591,28 +644,13 @@ if (co) {
 const succ = $('[data-success]');
 if (succ) {
   const no = succ.dataset.success!;
-  const params = new URLSearchParams(location.search);
   const pending = getPending();
   let o: PendingOrder | null = pending?.order_no === no ? pending : null;
-  if (!o) {
-    try {
-      const raw = params.get('summary'); const parsed = raw ? JSON.parse(decodeURIComponent(raw)) as { order_no: string; total: number; lines: SafeOrder['lines'] } : null;
-      if (parsed?.order_no === no) o = { ...parsed, cart_key: '', created_at: new Date().toISOString(), lines: parsed.lines as Priced['items'] };
-    } catch { /* malformed or absent safe fallback */ }
-  }
   const safe = store.get<SafeOrder[]>(orderSummaryKey, []).find((x) => x.order_no === no);
-  if (!o && safe) o = { order_no: no, total: safe.total, cart_key: '', created_at: safe.at, lines: safe.lines as Priced['items'] };
-  const wa = $<HTMLAnchorElement>('[data-wa-again]');
+  if (!o && safe) o = { order_no: no, total: safe.total, cart_key: safe.cart_key || '', created_at: safe.at, lines: safe.lines as Priced['items'], message: '', whatsapp_url: '' };
   if (o) {
-    if (wa) wa.href = `https://wa.me/${BJ.wa}?text=${encodeURIComponent(`Hi! My order ID is ${no}.`)}`;
-    const sum = $('[data-order-summary]');
-    if (sum && o.lines.length) sum.innerHTML = `<h2 class="h3">Your order</h2>${o.lines.map((l) => `<div class="sum-row"><span>${esc(l.name)} × ${l.qty}${l.variant ? ` <small>(${esc(l.variant)})</small>` : ''}</span><span>${inr(l.line_total)}</span></div>`).join('')}<div class="sum-row total"><span>Total</span><strong>${inr(o.total)}</strong></div>`;
-    $('[data-copy-msg]')?.addEventListener('click', async () => { if (await copyText(`Order ${no}`)) { clearCartIfUnchanged(o!.cart_key); toast('Order ID copied — please paste it in WhatsApp'); } });
-    if (wa) wa.addEventListener('click', () => clearCartIfUnchanged(o!.cart_key));
-    if (params.get('go') === '1') history.replaceState(null, '', `${location.pathname}?summary=${summaryParam(o)}`);
-  } else {
-    if (wa) wa.href = `https://wa.me/${BJ.wa}?text=${encodeURIComponent(`Hi! My order ID is ${no}.`)}`;
-    $('[data-copy-msg]')?.addEventListener('click', async () => { if (await copyText(`Order ${no}`)) toast('Order ID copied — please paste it in WhatsApp'); });
+    bindReceipt(succ, o);
+    const sum = succ.querySelector('[data-order-summary]'); if (sum && o.lines.length) sum.innerHTML = receiptSummary(o);
   }
 }
 

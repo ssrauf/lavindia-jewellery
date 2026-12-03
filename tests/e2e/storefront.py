@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""P3 storefront baseline fixture.
+"""Public storefront acceptance fixture.
 
-This test is intentionally limited to a loopback P1 app. It uses an ordinary
-Chromium browser UA because the application rejects obvious automation UAs;
-it never impersonates a verified crawler and never follows external targets.
+This test is limited to a loopback app. Chromium identifies itself normally;
+the fixture never impersonates a crawler and never follows external targets.
 """
 from __future__ import annotations
 
@@ -21,16 +20,8 @@ from urllib.parse import urljoin, urlparse
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3000"
-# Ordinary Chromium, not HeadlessChrome/Playwright and not a verified crawler.
-ORDINARY_CHROMIUM_UA = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
 WIDTHS = (360, 390, 768, 1440)
 HEIGHT = 1100
-AUTOMATION_UA_RE = re.compile(
-    r"(?:headlesschrome|puppeteer|playwright|selenium|phantomjs|crawler|bot|spider)", re.I
-)
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -70,11 +61,10 @@ def short_url(raw: str) -> str:
 
 
 class Fixture:
-    def __init__(self, base_url: str, out_dir: Path, headed: bool = False, user_agent: str = ORDINARY_CHROMIUM_UA) -> None:
+    def __init__(self, base_url: str, out_dir: Path, headed: bool = False) -> None:
         self.base_url = base_url.rstrip("/") + "/"
         self.out_dir = out_dir
         self.headed = headed
-        self.user_agent = user_agent
         self.failures: list[dict[str, Any]] = []
         self.blocked_external: list[str] = []
         self.width_results: list[dict[str, Any]] = []
@@ -118,8 +108,10 @@ class Fixture:
             canonical = page.locator('link[rel="canonical"]').get_attribute("href") or ""
             og_title = page.locator('meta[property="og:title"]').get_attribute("content") or ""
             ld_text = page.locator('script[type="application/ld+json"]').first.text_content() or ""
-            canonical_url = validate_local_url(canonical, self.base_url, exact_origin=False)
-            canonical_path = urlparse(canonical_url).path
+            # Canonical is metadata, not a browser navigation. P6 uses the trusted production origin.
+            expected_origin = os.environ.get('QA_CANONICAL_ORIGIN', 'https://lavindia-jewellery.pages.dev').rstrip('/')
+            self.check(canonical == expected_origin + expected_path, f"{label}: trusted canonical", canonical)
+            canonical_path = urlparse(canonical).path
             self.check(bool(title.strip()), f"{label}: title", "empty document title")
             self.check(bool(description.strip()), f"{label}: meta description", "empty description")
             self.check(bool(og_title.strip()), f"{label}: OpenGraph title", "empty og:title")
@@ -331,7 +323,6 @@ class Fixture:
                 has_touch=mobile_touch,
                 locale="en-IN",
                 service_workers="block",
-                user_agent=self.user_agent,
             )
             context.add_init_script("""localStorage.clear(); sessionStorage.clear();""")
             def guard_route(route, request):
@@ -390,7 +381,7 @@ class Fixture:
             "schema": "lavindia.p3.storefront.v1",
             "started_at": datetime.now(timezone.utc).isoformat(),
             "base_url": self.base_url.rstrip("/"),
-            "browser_ua": ORDINARY_CHROMIUM_UA,
+            "browser_identity": "default chromium; no override",
             "service_workers": "block",
             "external_targets": "blocked",
             "blocked_external_requests": sorted(set(self.blocked_external)),
@@ -412,14 +403,10 @@ def main() -> int:
     try:
         base = validate_local_url(args.base_url, args.base_url)
         parsed = urlparse(base)
-        override_ua = os.environ.get("P3_QA_USER_AGENT", "")
-        if override_ua and AUTOMATION_UA_RE.search(override_ua):
-            raise RuntimeError("P3_QA_USER_AGENT must not impersonate a crawler or automation client")
         if parsed.hostname not in LOOPBACK_HOSTS:
             raise RuntimeError("--base-url must resolve to loopback only")
         out = artifact_dir()
-        user_agent = override_ua or ORDINARY_CHROMIUM_UA
-        return Fixture(base, out, headed=args.headed, user_agent=user_agent).run()
+        return Fixture(base, out, headed=args.headed).run()
     except Exception as exc:
         print(f"P3 fixture could not start: {exc}", file=sys.stderr)
         return 2

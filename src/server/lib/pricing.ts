@@ -196,7 +196,7 @@ export function buildWhatsAppMessage(o: OrderMsgInput, compact = false): string 
   if (o.address.gift_wrap) L.push(`🎁 Gift wrap: Yes${o.address.gift_message ? ` — "${o.address.gift_message}"` : ''}`);
   L.push('');
   L.push('💳 Payment: UPI — please share the QR code to complete payment.');
-  if (!compact) L.push(`Track: ${o.origin}/order/${o.order_no}`);
+  if (!compact) L.push(`Track your request: ${o.origin}/track`);
   return L.join('\n');
 }
 

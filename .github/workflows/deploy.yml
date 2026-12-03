@@ -30,6 +30,16 @@ jobs:
           test -s dist/_worker.js && test -s dist/_routes.json && test -s dist/_headers
           test -s dist/admin/index.html && test -s dist/offline.html
           ! find dist -type f \( -name '*.sql' -o -name '*.map' -o -name '.dev.vars' \) | grep .
+      - name: Verify the built store and merchant workflows on disposable local D1
+        timeout-minutes: 12
+        env:
+          QA_ARTIFACT_DIR: ${{ runner.temp }}/lavindia-browser
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qa-venv"
+          source "$RUNNER_TEMP/qa-venv/bin/activate"
+          python -m pip install --disable-pip-version-check 'playwright==1.64.1'
+          python -m playwright install --with-deps chromium
+          bash tests/qa/local-browser-gate.sh
       - name: Deploy a verified trusted revision
         if: github.event_name != 'pull_request'
         env:

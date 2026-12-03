@@ -10,6 +10,7 @@ type Row = Record<string, unknown>;
 type RowError = { row: number; message: string };
 type PreviewRow = Partial<Product> & { code?: string; category_name?: string; action?: 'create' | 'update'; source_row?: number };
 type DryRun = { row_count: number; valid_rows: number; created: number; updated: number; errors: RowError[]; preview: PreviewRow[]; can_commit: boolean };
+type ImportResponse = Partial<DryRun> & { created?: number; updated?: number; errors?: RowError[]; preview?: PreviewRow[] };
 type Scope = 'all' | 'filter' | 'category' | 'single';
 type Format = 'csv' | 'xlsx' | 'json';
 
@@ -35,6 +36,16 @@ function download(content: BlobPart, name: string, type: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 500);
 }
 function listValue(value: unknown) { return Array.isArray(value) ? value : text(value).trim() ? text(value).split('|').map((x) => x.trim()).filter(Boolean) : []; }
+function normalizeImportResponse(result: ImportResponse, inputRowCount: number): DryRun {
+  const errors = Array.isArray(result.errors) ? result.errors : [];
+  const preview = Array.isArray(result.preview) ? result.preview : [];
+  const row_count = Number.isInteger(result.row_count) ? Number(result.row_count) : inputRowCount;
+  const valid_rows = Number.isInteger(result.valid_rows) ? Number(result.valid_rows) : preview.length;
+  const created = Number.isInteger(result.created) ? Number(result.created) : preview.filter((row) => row.action === 'create').length;
+  const updated = Number.isInteger(result.updated) ? Number(result.updated) : preview.filter((row) => row.action === 'update').length;
+  const can_commit = typeof result.can_commit === 'boolean' ? result.can_commit : errors.length === 0 && valid_rows === row_count;
+  return { row_count, valid_rows, created, updated, errors, preview, can_commit };
+}
 function flatten(product: Product): Row {
   return {
     code: text(product.code), name: text(product.name), category: text(product.category_name), category_id: product.category_id == null ? '' : product.category_id,
@@ -127,7 +138,8 @@ function ImportExport() {
         return;
       }
       setSourceRows(rows);
-      const result = await save<DryRun>('/api/admin/import', { rows, dry_run: true }, 'POST');
+      const response = await save<ImportResponse>('/api/admin/import', { rows, dry_run: true }, 'POST');
+      const result = normalizeImportResponse(response, rows.length);
       setSummary(result); setPreview(result.preview || []); setErrors(result.errors || []);
       setNotice({ severity: result.errors.length ? 'warning' : 'success', text: result.errors.length ? `Dry-run found ${result.errors.length} error(s); no rows were written.` : `Dry-run passed for all ${result.row_count} rows. Review and confirm.` });
     } catch (error) { setNotice({ severity: 'error', text: error instanceof Error ? error.message : 'Could not read this file.' }); }
@@ -138,7 +150,8 @@ function ImportExport() {
     if (!canCommit) { setNotice({ severity: 'warning', text: 'Fix every error before committing. No partial import is allowed.' }); return; }
     setBusy(true);
     try {
-      const result = await save<DryRun>('/api/admin/import', { rows: sourceRows, dry_run: false }, 'POST');
+      const response = await save<ImportResponse>('/api/admin/import', { rows: sourceRows, dry_run: false }, 'POST');
+      const result = normalizeImportResponse(response, sourceRows.length);
       setSummary(result); setPreview(result.preview || []); setErrors(result.errors || []);
       if (result.errors.length) setNotice({ severity: 'error', text: `Commit rejected: ${result.errors.length} error(s). No rows were written.` });
       else setNotice({ severity: 'success', text: `Import committed: ${result.created} created, ${result.updated} updated.` });

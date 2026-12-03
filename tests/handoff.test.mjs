@@ -49,14 +49,34 @@ test('checkout PII is session-only and legacy durable keys are purged to safe su
   assert.match(client, /localStorage\.removeItem\(legacyKey\)/);
   assert.match(client, /const orderSummaryKey = 'bj_order_summaries'/);
   assert.doesNotMatch(client, /store\.set\(['"]bj_addr['"]/);
-  assert.doesNotMatch(client, /store\.set\(['"]bj_orders['"]/);
+  assert.doesNotMatch(client, /store\.set\(['"]bj_orders['"]\)/);
   assert.match(client, /expected_total:/);
+  assert.match(client, /const draftKey = 'bj_checkout_draft'/);
+  assert.match(client, /function restoreCheckoutDraft/);
+  assert.match(client, /function saveCheckoutDraft/);
+  assert.match(client, /message: typeof j\.message === 'string'/);
+  assert.match(client, /whatsapp_url: typeof j\.whatsapp_url === 'string'/);
+  assert.doesNotMatch(client, /window\.open\(/);
+  assert.doesNotMatch(client, /summaryParam/);
+  assert.doesNotMatch(client, /[?&]go=1/);
 });
 
 test('success flow does not clear a cart that changed after order creation', () => {
   const client = read('src/client/main.ts');
-  assert.match(client, /if \(cartKey\(\) === key\) \{ setCart\(\[\]\)/);
-  assert.match(client, /clearCartIfUnchanged\(o!\.cart_key\)/);
+  assert.match(client, /if \(key && cartKey\(\) === key\) \{ setCart\(\[\]\)/);
+  assert.match(client, /clearCartIfUnchanged\(o\.cart_key\)/);
   assert.match(client, /if \(existing && existing\.cart_key === snapshotKey\)/);
-  assert.match(client, /summaryParam/);
+  assert.match(client, /location\.href = `\/order\/\$\{encodeURIComponent\(j\.order_no\)\}`/);
+  assert.match(client, /copyText\(receiptMessage\(o\)\)/);
+  assert.match(client, /wa\.href = receiptUrl\(o\)/);
+  assert.doesNotMatch(client, /const waHandoff/);
+  assert.doesNotMatch(client, /if \(waHandoff\)/);
+});
+
+test('receipt URL and message stay out of query parameters', () => {
+  const client = read('src/client/main.ts');
+  assert.doesNotMatch(client, /new URLSearchParams\(location\.search\)/);
+  assert.doesNotMatch(client, /location\.href[^\n]*summary=/);
+  assert.match(client, /function receiptUrl/);
+  assert.match(client, /function receiptMessage/);
 });

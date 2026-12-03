@@ -19,8 +19,9 @@ function section(source, start, end) {
 }
 
 test('SEO endpoints use a validated configured origin and never request Host as canonical', () => {
-  assert.match(server, /const DEFAULT_SITE_ORIGIN = 'https:\/\/lavindia-jewellery\.pages\.dev'/);
-  assert.match(server, /function trustedOrigin\(value: unknown\)/);
+  const util = read('src/server/lib/util.ts');
+  assert.match(util, /const DEFAULT_SITE_ORIGIN = 'https:\/\/lavindia-jewellery\.pages\.dev'/);
+  assert.match(util, /function trustedOrigin\(value: unknown\)/);
   assert.match(server, /PUBLIC_SITE_URL/);
   const seo = section(server, '// ---------- SEO / AI files ----------', '// ---------- storefront');
   assert.doesNotMatch(seo, /const o = new URL\(c\.req\.url\)\.origin/);
@@ -73,4 +74,15 @@ test('static robots and Worker sitemap paging routes are declared', () => {
   assert.ok(routes.include.includes('/sitemap.xml'));
   assert.ok(routes.include.includes('/sitemap-*.xml'));
   assert.ok(routes.exclude.includes('/robots.txt'));
+});
+
+
+test('customer tracking links use the approved origin and the actual proof-based tracking page', async () => {
+  const { trustedOrigin } = await import('../.test-build/util.mjs');
+  assert.equal(trustedOrigin('https://shop.example.test'), 'https://shop.example.test');
+  for (const value of [undefined, 'not a URL', 'http://shop.example.test', 'https://shop.example.test/path']) {
+    assert.equal(trustedOrigin(value), 'https://lavindia-jewellery.pages.dev');
+  }
+  assert.match(read('src/server/routes/public.ts'), /const origin = trustedOrigin\(c\.env\.PUBLIC_SITE_URL\)/);
+  assert.match(read('src/server/lib/pricing.ts'), /Track your request: \$\{o\.origin\}\/track/);
 });

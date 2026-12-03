@@ -24,7 +24,7 @@ export function card(p: Product, eager = false) {
   const needsOptions = p.variants.length > 0;
   const data = e(JSON.stringify({ code: p.code, name: p.name, price: p.price, mrp: p.mrp, image: a ? small(a.url) : '', slug: p.slug }));
   return `<article class="card" data-product="${data}">
-  <a class="card-media" href="/p/${e(p.slug)}" aria-label="${e(p.name)}">
+  <a class="card-media" href="/p/${e(p.slug)}">
     ${a ? `<img class="img-a" src="${e(small(a.url))}" alt="${e(a.alt || p.name)}" width="480" height="480" ${eager ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async">` : '<span class="ph"></span>'}
     ${b ? `<img class="img-b" src="${e(small(b.url))}" alt="" width="480" height="480" loading="lazy" decoding="async">` : ''}
     <span class="badges">${badges(p).map((x) => `<span class="badge badge-${e(x.toLowerCase())}">${e(x)}</span>`).join('')}${stockBadge(p)}</span>
@@ -115,7 +115,7 @@ export function product(s: Settings, p: Product, related: Product[]) {
   ${crumbs([['Home', '/'], [p.category_name ?? 'Shop', `/c/${p.category_slug}`], [p.name, '']])}
   <div class="pdp-grid">
     <section class="gallery" aria-label="Product images" data-gallery>
-      <div class="g-main" data-g-main>${p.images.map((im, i) => `<figure class="g-slide" data-zoom><img src="${e(im.url)}" ${srcset(im.url) ? `srcset="${srcset(im.url)}" sizes="(max-width: 900px) 100vw, 50vw"` : ''} alt="${e(im.alt || p.name)}" width="1000" height="1000" ${i === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async"></figure>`).join('')}</div>
+      <div class="g-main" data-g-main tabindex="0" aria-label="Product image carousel">${p.images.map((im, i) => `<figure class="g-slide" data-zoom><img src="${e(im.url)}" ${srcset(im.url) ? `srcset="${srcset(im.url)}" sizes="(max-width: 900px) 100vw, 50vw"` : ''} alt="${e(im.alt || p.name)}" width="1000" height="1000" ${i === 0 ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async"></figure>`).join('')}</div>
       <div class="g-dots only-m">${p.images.map((_, i) => `<span class="${i === 0 ? 'on' : ''}"></span>`).join('')}</div>
       <div class="g-thumbs only-d">${p.images.map((im, i) => `<button type="button" data-thumb="${i}" class="${i === 0 ? 'on' : ''}" aria-label="Show image ${i + 1}"><img src="${e(small(im.url))}" alt="" width="96" height="96" loading="lazy"></button>`).join('')}</div>
       <span class="badges">${badges(p).map((x) => `<span class="badge badge-${e(x.toLowerCase())}">${e(x)}</span>`).join('')}${stockBadge(p)}</span>
@@ -196,6 +196,7 @@ export function cartPage() {
 export function checkout(s: Settings, states: string[]) {
   return `<div class="wrap checkout">
   ${crumbs([['Home', '/'], ['Bag', '/cart'], ['Checkout', '']])}
+  <h1 class="h1">Checkout</h1>
   <ol class="steps" aria-label="Checkout progress"><li class="done">Bag</li><li class="on">Delivery details</li><li>WhatsApp & UPI</li></ol>
   <div class="co-grid">
     <form class="co-form" data-checkout novalidate>
@@ -224,8 +225,8 @@ export function checkout(s: Settings, states: string[]) {
         <label class="f-check"><input type="checkbox" name="save_address" data-profile-save><span>Save this address to my account</span></label>
         <p class="hint" data-profile-note>Sign in from Account to use these options.</p>
       </section>
-      <section class="co-sec pay-box"><h2 class="h3">Payment</h2><p><strong>UPI via WhatsApp.</strong> After you tap the button, WhatsApp opens with your order request. Review it and press send — we'll reply with payment instructions and check availability. Pay by UPI only after we reply.</p></section>
-      <div class="sticky-buy co-submit"><button class="btn btn-lg btn-wa btn-block" type="submit" data-place><svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22a10 10 0 1 0 2-20Z"/></svg> Prepare WhatsApp order · <span data-co-total>—</span></button></div>
+      <section class="co-sec pay-box"><h2 class="h3">Payment</h2><p><strong>UPI via WhatsApp.</strong> We will prepare your order request and show a local receipt first. Review it, then choose Open WhatsApp and press send — we'll reply with payment instructions and check availability. Pay by UPI only after we reply.</p></section>
+      <div class="sticky-buy co-submit"><button class="btn btn-lg btn-wa btn-block" type="submit" data-place><svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22a10 10 0 1 0 2-20Z"/></svg> Prepare order request · <span data-co-total>—</span></button></div>
     </form>
     <aside class="co-summary" data-co-summary aria-label="Order summary"><div class="skeleton-list"></div></aside>
   </div>
@@ -244,8 +245,8 @@ export function orderSuccess(s: Settings, no: string) {
   <div class="success-mark">${icon('check')}</div>
   <p class="eyebrow">Order ${e(no)}</p>
   <h1 class="h1">Your order request is ready</h1>
-  <p class="lead">Nothing is confirmed yet. Send the WhatsApp message so we can check the details, availability and payment instructions with you.</p>
-  <ol class="next-steps"><li><strong>Review the order message</strong> that opened in WhatsApp.</li><li><strong>Send it to us</strong> so we can check your request.</li><li><strong>Wait for our payment instructions</strong> before paying by UPI.</li><li><strong>Share the payment screenshot</strong> when we ask for it.</li></ol>
+  <p class="lead">Nothing is confirmed yet. Review the order message below, then choose Open WhatsApp when you are ready to send it.</p>
+  <ol class="next-steps"><li><strong>Review the order message</strong> before sending.</li><li><strong>Choose Open WhatsApp</strong> and send it to us so we can check your request.</li><li><strong>Wait for our payment instructions</strong> before paying by UPI.</li><li><strong>Share the payment screenshot</strong> when we ask for it.</li></ol>
   <div class="success-actions"><a class="btn btn-lg btn-wa" data-wa-again href="https://wa.me/${e(s.whatsapp_number)}" target="_blank" rel="noopener">Open WhatsApp</a><button class="btn btn-ghost" type="button" data-copy-msg>${icon('copy')} Copy order message</button></div>
   ${showUpiDetails ? `<details class="upi-box"><summary>Prefer to view configured UPI details</summary><div>${s.upi_qr ? `<img src="${e(s.upi_qr)}" alt="UPI QR code${s.upi_payee && !placeholderPayee ? ` for ${e(s.upi_payee)}` : ''}" width="220" height="220" loading="lazy">` : ''}${upiCopy ? `<p>${upiCopy}</p>` : ''}<p class="hint">Please send the WhatsApp message first so we can match any payment to your request.</p></div></details>` : '<p class="hint">No direct UPI details are configured here. We will send the QR code through WhatsApp. Payment is not confirmed until we reply.</p>'}
   <section class="co-summary" data-order-summary></section>
